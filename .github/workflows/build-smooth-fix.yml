@@ -748,11 +748,12 @@ jobs:
           sub(L, 'i.kind != Island::Status && i.kind != Island::Tray', '(i.kind != Island::Status || st.cfg.bar.full) && i.kind != Island::Tray')
           sub(L, 'let status = bar::size(st, sh, *ctx, Island::Status).0;', 'let status = if st.cfg.bar.full { 0.0 } else { bar::size(st, sh, *ctx, Island::Status).0 };')
           sub(L, '    if let Some((i, s)) = grown {\n        // A panel', """    if st.cfg.bar.full {
-                  let (mut start, mut end) = (MARGIN, ctx.w - MARGIN);
+                  let mut end = ctx.w - MARGIN;
+                  // Clock and status at the far right, the widgets just before them.
                   for p in &mut placed {
                       if p.kind == Island::Status {
-                          p.x = MARGIN;
-                          start = MARGIN + p.w + GAP;
+                          p.x = end - p.w;
+                          end -= p.w + GAP;
                       }
                   }
                   for p in placed.iter_mut().rev() {
@@ -763,7 +764,8 @@ jobs:
                   }
                   for p in &mut placed {
                       if p.kind == Island::Apps {
-                          p.x = ((ctx.w - p.w) / 2.0).min(end - p.w).max(start);
+                          let x = if st.cfg.bar.align_left { MARGIN } else { (ctx.w - p.w) / 2.0 };
+                          p.x = x.min(end - p.w).max(MARGIN);
                       }
                   }
               }
@@ -772,8 +774,10 @@ jobs:
           sub(O, 'st.cfg.bar.floating_panels ||', 'st.cfg.bar.floating_panels || st.cfg.bar.full ||')
           sub(O, '    panels: ContainerVisual,\n    touch: Touch,', '    panels: ContainerVisual,\n    back: Option<smooth_compose::glass::Glass>,\n    touch: Touch,')
           sub(O, 'wall: None,\n', 'wall: None,\n            back: None,\n')
-          sub(O, 'for (i, s) in old {\n            s.glass.pop_out', """for (_, s) in &self.bar {
-                      s.glass.bare(st.cfg.bar.full)?;
+          sub(O, 'for (i, s) in old {\n            s.glass.pop_out', """for (i, s) in &self.bar {
+                      // A notification or screenshot stands taller than the bar, so it keeps its own bubble.
+                      let card = *i == Island::Pill && matches!(st.pill(), crate::state::Pill::Toast | crate::state::Pill::Shot);
+                      s.glass.bare(st.cfg.bar.full && !card)?;
                   }
                   if st.cfg.bar.full && self.side == Side::Here && !self.kept_off {
                       let tall = layout::STRIP * self.scale;
