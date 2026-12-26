@@ -83,13 +83,6 @@ jobs:
           sub('shell/src/views/settings.rs', 'l.toggle(tr("Floating panels")',
               'l.pick(\n                tr("Bar alignment"),\n                tr("Where the bubbles on the bar gather"),\n                picks!(cfg.bar.align_left, bar.align_left; tr("Center") => false, tr("Left") => true),\n            );\n            l.toggle(tr("Floating panels")')
 
-          # no window previews when hovering (the app's name still shows)
-          p = 'crates/shell/src/input.rs'
-          s = open(p, encoding='utf-8').read()
-          a = s.index('if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {', s.index('pub fn show_tip'))
-          b = s.index('if matches!(s.act, Act::Open(What::Shot))', a)
-          open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + s[b:])
-
           # pinned icons sit right next to the microphone and Wi-Fi, evenly spaced
           B = 'shell/src/views/bar.rs'
           sub(B, 'tray(f, st, ctx);\n            return island', 'return island')
@@ -1091,6 +1084,13 @@ jobs:
           s = open(p, encoding='utf-8').read()
           a = s.index('{\n', s.index('pub fn look(')) + 2
           open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + '    if true {\n        return;\n    }\n' + s[a:])
+
+          # the to-do list is gone: no switch for it, and off from the start
+          p = 'crates/shell/src/views/settings.rs'
+          s = open(p, encoding='utf-8').read().split('\n')
+          assert sum('cfg.home.todo' in l for l in s) == 1
+          open(p, 'w', encoding='utf-8', newline='\n').write('\n'.join(l for l in s if 'cfg.home.todo' not in l))
+          sub('core/src/config.rs', 'stash: true, todo: true,', 'stash: true, todo: false,')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
