@@ -1,4 +1,4 @@
-name: Build Smooth with pen fix
+name: Build Smooth with my changes
 on: workflow_dispatch
 permissions:
   contents: read
@@ -10,22 +10,35 @@ jobs:
         with:
           repository: fursonek/smooth
           ref: v0.5.0
-      - name: Make the pen button open Paint
+      - name: Apply changes
         shell: python
         run: |
+          def sub(f, old, new):
+              p = 'crates/' + f
+              s = open(p, encoding='utf-8').read()
+              assert s.count(old) == 1, (f, old)
+              open(p, 'w', encoding='utf-8', newline='\n').write(s.replace(old, new))
+
+          # pen button opens Paint
           p = 'crates/platform/src/apps.rs'
           s = open(p, encoding='utf-8').read()
-          a = s.rindex('/// Open a picture where', 0, s.index('pub fn draw_on'))
+          a = s.index('pub fn draw_on')
           b = s.index('/// What a program that sends notifications', a)
-          new = '''/// Open a picture in Paint, or else in the program that changes such files.
-          pub fn draw_on(path: &str) -> bool {
-              crate::util::run("mspaint.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)
-          }
-          '''
+          new = 'pub fn draw_on(path: &str) -> bool {\n    crate::util::run("mspaint.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)\n}\n'
           open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + new + s[b:])
+
+          # apps and status share one bubble
+          sub('shell/src/views/bar.rs', 'Island::Apps => return apps(f, st, ctx),',
+              'Island::Apps => {\n            apps(f, st, ctx);\n            return island(f, st, ctx, Island::Status);\n        }')
+          sub('shell/src/layout.rs', 'items.retain(|i| i.kind != Island::Tray || i.w > 0.0);',
+              'items.retain(|i| i.kind != Island::Status && (i.kind != Island::Tray || i.w > 0.0));\n    let status = bar::size(st, sh, *ctx, Island::Status).0;')
+          sub('shell/src/layout.rs', 'ctx.w - MARGIN * 2.0 - others)', 'ctx.w - MARGIN * 2.0 - others - status)')
+          sub('shell/src/overlay.rs', 'if st.cfg.bar.floating_panels {\n        None', 'if st.cfg.bar.floating_panels || matches!(w, What::Quick(_)) {\n        None')
+          sub('shell/src/app.rs', 'What::Weather | What::Quick(_) => Island::Status,', 'What::Weather | What::Quick(_) => Island::Apps,')
+          sub('shell/src/input.rs', 'What::Island(Island::Pill | Island::Status)', 'What::Island(Island::Pill | Island::Apps)')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
-          name: smooth-pen-fix
+          name: smooth-custom
           path: target/release/smooth.exe
           if-no-files-found: error
