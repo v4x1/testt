@@ -740,6 +740,75 @@ jobs:
           # redraw the bubbles as soon as the shadow switch changes
           sub(A, 'if was.look != now.look || was.general.language != now.general.language {', 'if was.bar.no_shadow != now.bar.no_shadow {\n            self.after(Tick::Restyle, 25);\n        }\n        if was.look != now.look || was.general.language != now.general.language {')
           sub('shell/src/views/settings.rs', 'tr("Restart Smooth if it does not change at once")', 'tr("Removes the shadow under the bubbles")')
+
+          # Full bar mode: one background across the screen, clock left, apps centre, the rest right
+          sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub full: bool,')
+          sub(C, 'show_all: false,', 'show_all: false,\n            full: false,')
+          sub(B, 'return island(f, st, ctx, Island::Status);', 'if !st.cfg.bar.full {\n                island(f, st, ctx, Island::Status);\n            }\n            return;')
+          sub(L, 'i.kind != Island::Status && i.kind != Island::Tray', '(i.kind != Island::Status || st.cfg.bar.full) && i.kind != Island::Tray')
+          sub(L, 'let status = bar::size(st, sh, *ctx, Island::Status).0;', 'let status = if st.cfg.bar.full { 0.0 } else { bar::size(st, sh, *ctx, Island::Status).0 };')
+          sub(L, '    if let Some((i, s)) = grown {\n        // A panel', """    if st.cfg.bar.full {
+                  let (mut start, mut end) = (MARGIN, ctx.w - MARGIN);
+                  for p in &mut placed {
+                      if p.kind == Island::Status {
+                          p.x = MARGIN;
+                          start = MARGIN + p.w + GAP;
+                      }
+                  }
+                  for p in placed.iter_mut().rev() {
+                      if p.kind != Island::Status && p.kind != Island::Apps {
+                          p.x = end - p.w;
+                          end -= p.w + GAP;
+                      }
+                  }
+                  for p in &mut placed {
+                      if p.kind == Island::Apps {
+                          p.x = ((ctx.w - p.w) / 2.0).min(end - p.w).max(start);
+                      }
+                  }
+              }
+              if let Some((i, s)) = grown {
+                  // A panel""")
+          sub(O, 'st.cfg.bar.floating_panels ||', 'st.cfg.bar.floating_panels || st.cfg.bar.full ||')
+          sub(O, '    panels: ContainerVisual,\n    touch: Touch,', '    panels: ContainerVisual,\n    back: Option<smooth_compose::glass::Glass>,\n    touch: Touch,')
+          sub(O, 'wall: None,\n', 'wall: None,\n            back: None,\n')
+          sub(O, 'for (i, s) in old {\n            s.glass.pop_out', """for (_, s) in &self.bar {
+                      s.glass.bare(st.cfg.bar.full)?;
+                  }
+                  if st.cfg.bar.full && self.side == Side::Here && !self.kept_off {
+                      let tall = layout::STRIP * self.scale;
+                      let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 - tall } else { 0.0 };
+                      if self.back.is_none() {
+                          let g = smooth_compose::glass::Glass::new(&self.gfx, size)?;
+                          g.style(&self.style, &st.pal)?;
+                          g.set_anchor(0.0, 0.0)?;
+                          self.bars.Children()?.InsertAtBottom(&g.root)?;
+                          g.show()?;
+                          self.back = Some(g);
+                      }
+                      if let Some(g) = &self.back {
+                          g.move_to(smooth_compose::glass::Shape { rect: smooth_core::rect(0.0, y, self.m.w as f32, tall), radius: 0.0 }, None)?;
+                      }
+                  } else if let Some(g) = self.back.take() {
+                      self.bars.Children()?.Remove(&g.root)?;
+                  }
+                  for (i, s) in old {
+                      s.glass.pop_out""")
+          sub(O, 's.redo(&cx, &self.style)?;\n        }\n', 's.redo(&cx, &self.style)?;\n        }\n        if let Some(g) = self.back.take() {\n            self.bars.Children()?.Remove(&g.root)?;\n        }\n')
+          sub(G, '    pub fn resize_overlay(', """    /// Only what is written on the glass, without the glass itself.
+              pub fn bare(&self, on: bool) -> Result<()> {
+                  self.backdrop.SetIsVisible(!on)?;
+                  self.tint.SetIsVisible(!on)?;
+                  self.shadow.SetIsVisible(!on)?;
+                  self.rim.SetIsVisible(!on)?;
+                  Ok(())
+              }
+
+              pub fn resize_overlay(""")
+          sub(A, 'What::Weather | What::Quick(_) => Island::Apps,', 'What::Weather | What::Quick(_) => if self.st.cfg.bar.full { Island::Status } else { Island::Apps },')
+          sub(A, 'was.bar.no_shadow != now.bar.no_shadow', 'was.bar.no_shadow != now.bar.no_shadow || was.bar.full != now.bar.full')
+          sub(I, 'What::Island(Island::Pill | Island::Apps)', 'What::Island(Island::Pill | Island::Apps | Island::Status)')
+          sub('shell/src/views/settings.rs', 'l.toggle(tr("No shadows")', 'l.toggle(tr("Full bar mode"), tr("One bar across the screen, like the Windows taskbar"), cfg.bar.full, |c| c.bar.full ^= true);\n            l.toggle(tr("No shadows")')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
