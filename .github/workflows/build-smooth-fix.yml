@@ -694,23 +694,85 @@ jobs:
           # desktop shortcuts, including game links, count as apps
           P = 'platform/src/apps.rs'
           sub(P, 'let entries = Entries::new(entries());', 'let extra = desktop(&v);\n    v.extend(extra);\n    let entries = Entries::new(entries());')
-          sub(P, '/// Reports whenever apps are installed or removed', """fn desktop(known: &[App]) -> Vec<App> {
-              use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop};
-              let mut out = vec![];
-              for dir in [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(known_dir) {
+          sub(P, '/// Reports whenever apps are installed or removed', r'''/// A shortcut for each game Epic says is installed, so it is found even without one on the desktop.
+          fn epic_games() -> PathBuf {
+              let dir = crate::util::data_dir().join("games");
+              let _ = std::fs::create_dir_all(&dir);
+              let data = std::env::var("ProgramData").unwrap_or_default() + r"\Epic\EpicGamesLauncher\Data\Manifests";
+              for file in std::fs::read_dir(data).into_iter().flatten().flatten().map(|e| e.path()) {
+                  let Ok(text) = std::fs::read_to_string(&file) else { continue };
+                  let get = |key: &str| -> Option<String> {
+                      let rest = text.split_once(&format!("\"{key}\":"))?.1.trim_start().strip_prefix('"')?;
+                      Some(rest.split_once('"')?.0.replace(r"\\", r"\"))
+                  };
+                  let (Some(name), Some(app), Some(space), Some(item)) = (get("DisplayName"), get("AppName"), get("CatalogNamespace"), get("CatalogItemId")) else { continue };
+                  let (Some(at), Some(exe)) = (get("InstallLocation"), get("LaunchExecutable")) else { continue };
+                  // Add-ons come with their own manifest and nothing to start.
+                  if exe.is_empty() {
+                      continue;
+                  }
+                  let name: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+                  let exe = std::path::Path::new(&at).join(exe.replace('/', r"\"));
+                  let link = format!("[InternetShortcut]\r\nURL=com.epicgames.launcher://apps/{space}%3A{item}%3A{app}?action=launch&silent=true\r\nIconFile={}\r\nIconIndex=0\r\n", exe.display());
+                  let _ = std::fs::write(dir.join(format!("{name}.url")), link);
+              }
+              dir
+          }
+
+          fn desktop(known: &[App]) -> Vec<App> {
+              use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop};
+              let mut out: Vec<App> = vec![];
+              // Each folder, and whether plain shortcuts in it count. The Start menu's are listed already; its game links are not.
+              let mut dirs: Vec<(PathBuf, bool)> = vec![(epic_games(), false)];
+              dirs.extend([FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(known_dir).map(|d| (d, true)));
+              dirs.extend([FOLDERID_Programs, FOLDERID_CommonPrograms].iter().filter_map(known_dir).map(|d| (d, false)));
+              while let Some((dir, links)) = dirs.pop() {
                   for file in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+                      if !links && file.is_dir() {
+                          dirs.push((file, false));
+                          continue;
+                      }
                       let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
-                      let game = ext == "url" && std::fs::read_to_string(&file).is_ok_and(|t| t.lines().any(|l| l.starts_with("URL=") && !l.starts_with("URL=http")));
+                      let game = ext == "url" && std::fs::read(&file).is_ok_and(|t| String::from_utf8_lossy(&t).lines().any(|l| l.starts_with("URL=") && !l.starts_with("URL=http")));
                       let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
-                      if (ext == "lnk" || game) && !known.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                      if (ext == "lnk" && links || game) && !known.iter().chain(&out).any(|a| a.name.eq_ignore_ascii_case(name)) {
                           out.push(App { id: file.to_string_lossy().into_owned(), name: name.to_string(), ..Default::default() });
                       }
                   }
               }
+              installed_programs(known, &mut out);
               out
           }
 
-          /// Reports whenever apps are installed or removed""")
+          /// Programs that registered themselves as installed and name their own program file, with or without a shortcut.
+          fn installed_programs(known: &[App], out: &mut Vec<App>) {
+              let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
+              for (root, list) in LISTS {
+                  for key in reg_keys(root, list) {
+                      let at = format!("{list}\\{key}");
+                      let text = |v: &str| reg_text(root, &at, v).unwrap_or_default();
+                      let (name, icon) = (text("DisplayName"), text("DisplayIcon"));
+                      if name.is_empty() || reg_u32(root, &at, "SystemComponent") == Some(1) || !text("ParentKeyName").is_empty() {
+                          continue;
+                      }
+                      let exe = match icon.rsplit_once(',') {
+                          Some((path, n)) if n.trim().parse::<i32>().is_ok() => path,
+                          _ => icon.as_str(),
+                      };
+                      let exe = exe.trim().trim_matches('"');
+                      let low = exe.to_lowercase();
+                      let file = low.rsplit('\\').next().unwrap_or_default();
+                      if !file.ends_with(".exe") || ["unins", "setup", "install"].iter().any(|w| file.contains(w)) || low.starts_with(&windows) || !std::path::Path::new(exe).is_file() {
+                          continue;
+                      }
+                      if !known.iter().chain(out.iter()).any(|a| a.name.eq_ignore_ascii_case(&name) || a.target.eq_ignore_ascii_case(exe)) {
+                          out.push(App { id: exe.to_string(), name, ..Default::default() });
+                      }
+                  }
+              }
+          }
+
+          /// Reports whenever apps are installed or removed''')
           # middle bubble only when needed; softer shadow that can be switched off
           sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub pill_auto: bool,\n    pub no_shadow: bool,')
           sub(C, 'show_all: false,', 'show_all: false,\n            pill_auto: false,\n            no_shadow: false,')
@@ -873,6 +935,9 @@ jobs:
           sub(I, 'if !down || island && !self.motion.reduced {', 'if !down || island && !self.motion.reduced && !self.st.cfg.bar.full {')
           sub(I, 'self.screens[n].magnify(at.map(|a| a.0), self.motion);', 'self.screens[n].magnify(at.map(|a| a.0).filter(|_| !self.st.cfg.bar.full), self.motion);')
           sub(O, 's.glass.lift(if up && !motion.reduced {', 's.glass.lift(if up && !motion.reduced && !st.cfg.bar.full {')
+
+          # the desktop line sits against the screen's edge
+          sub(B, 'smooth_core::rect(r.x + 3.0,', 'smooth_core::rect(r.x + r.w - 2.0,')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
