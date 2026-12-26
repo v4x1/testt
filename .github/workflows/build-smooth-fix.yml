@@ -1,0 +1,31 @@
+name: Build Smooth with pen fix
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: fursonek/smooth
+          ref: v0.4.1
+      - name: Make the pen button open Paint
+        shell: python
+        run: |
+          p = 'crates/platform/src/apps.rs'
+          s = open(p, encoding='utf-8').read()
+          a = s.rindex('/// Open a picture where', 0, s.index('pub fn draw_on'))
+          b = s.index('/// What a program that sends notifications', a)
+          new = '''/// Open a picture in Paint, or else in the program that changes such files.
+          pub fn draw_on(path: &str) -> bool {
+              crate::util::run("mspaint.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)
+          }
+          '''
+          open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + new + s[b:])
+      - run: cargo build --release --locked -p smooth-shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smooth-pen-fix
+          path: target/release/smooth.exe
+          if-no-files-found: error
