@@ -552,6 +552,22 @@ jobs:
           sub('shell/src/views/mod.rs', 'What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,', 'What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | TRAY | CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,')
           # choosing an app that is already running brings its window forward
           sub('shell/src/acts.rs', 'Act::Launch(id) => self.launch(id, false),', 'Act::Launch(id) => self.show(&id),')
+
+          # pen button: hand Snipping Tool a token for the screenshot, the way Microsoft documents it
+          sub('../Cargo.toml', '"ApplicationModel", "Data_Xml_Dom",', '"ApplicationModel", "ApplicationModel_DataTransfer", "Data_Xml_Dom",')
+          sub('platform/src/apps.rs', 'crate::util::run("snippingtool.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)\n}\n', '''match shared(path) {
+                  Ok(token) => crate::util::open(&format!("ms-screensketch:edit?sharedAccessToken={token}&source=Smooth&isTemporary=false")),
+                  Err(_) => crate::util::edit(path),
+              }
+          }
+
+          /// A token another app can open this file with.
+          fn shared(path: &str) -> windows_core::Result<windows_core::HSTRING> {
+              use windows::ApplicationModel::DataTransfer::SharedStorageAccessManager;
+              let file = windows::Storage::StorageFile::GetFileFromPathAsync(&windows_core::HSTRING::from(path))?.join()?;
+              SharedStorageAccessManager::AddFile(&file)
+          }
+          ''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
