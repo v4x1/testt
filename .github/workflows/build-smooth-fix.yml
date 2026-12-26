@@ -133,7 +133,7 @@ jobs:
           ''')
 
           # the middle bubble can be dragged too, with free placement on
-          sub(I, '*i != Island::Pill && self.shown.panel.is_none()', '(*i != Island::Pill || self.st.cfg.bar.free) && self.shown.panel.is_none()')
+          sub(I, '*i != Island::Pill && self.shown.panel.is_none()', 'self.shown.panel.is_none()')
 
           # a left click on the empty part of the bar's strip shows the desktop (again: brings windows back)
           sub('shell/src/overlay.rs', 'if v != self.region {', '''if self.side == Side::Here && !self.kept_off {
@@ -153,7 +153,22 @@ jobs:
                           if self.shown.panel.is_some() {
                               self.close(true);
                           } else {
-                              util::run("explorer.exe", "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}", false);
+                              thread_local!(static AWAY: std::cell::RefCell<(Vec<isize>, isize)> = Default::default());
+                              let shown: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+                              if shown.is_empty() {
+                                  let (mut back, front) = AWAY.with(|a| a.take());
+                                  back.sort_by_key(|w| *w == front);
+                                  for w in back {
+                                      if self.st.wins.iter().any(|x| x.hwnd == w) {
+                                          wins::activate(w);
+                                      }
+                                  }
+                              } else {
+                                  AWAY.with(|a| a.replace((shown.clone(), self.st.active)));
+                                  for w in shown {
+                                      wins::minimize(w);
+                                  }
+                              }
                           }
                       }
                       return;
