@@ -24,7 +24,7 @@ jobs:
           s = open(p, encoding='utf-8').read()
           a = s.index('pub fn draw_on')
           b = s.index('/// What a program that sends notifications', a)
-          new = 'pub fn draw_on(path: &str) -> bool {\n    crate::util::run("mspaint.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)\n}\n'
+          new = 'pub fn draw_on(path: &str) -> bool {\n    crate::util::run("snippingtool.exe", &format!("\\"{path}\\""), false) || crate::util::edit(path)\n}\n'
           open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + new + s[b:])
 
           # apps and status share one bubble
@@ -175,146 +175,225 @@ jobs:
                   };
                   let Some((spot, r))''')
 
-          # Start menu: the person's own categories, read from start.txt
+          # Start menu with a live edit mode
+          C = 'core/src/config.rs'
+          sub(C, 'pub free: bool,', 'pub free: bool,\n    pub groups: Vec<Group>,\n    pub start_w: f32,\n    pub start_h: f32,\n    pub start_edit: bool,\n    pub start_sel: usize,')
+          sub(C, 'free: false,', 'free: false,\n            groups: Vec::new(),\n            start_w: 640.0,\n            start_h: 600.0,\n            start_edit: false,\n            start_sel: 0,')
+          with open('crates/' + C, 'a', encoding='utf-8', newline='\n') as out:
+              out.write("""
+          /// A box of apps in Start.
+          #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+          #[serde(default)]
+          pub struct Group {
+              pub name: String,
+              pub tint: u32,
+              /// Out of 6: the width of the box, and the apps in one row of it.
+              pub span: usize,
+              pub apps: Vec<String>,
+          }
+          """)
           S = 'shell/src/views/start.rs'
-          sub(S, 'let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;', 'if let Some(m) = mine() {\n        return (m.width.min(ctx.w - 24.0), m.height.min(ctx.h - 24.0));\n    }\n    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;')
-          sub(S, 'let list = 30.0\n        + pinned', 'let custom = mine();\n    let list = if let Some(m) = &custom { height(m) } else { 30.0\n        + pinned')
+          sub(S, 'let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;', 'if custom(st) {\n        let b = &st.cfg.bar;\n        return (b.start_w.clamp(560.0, 1000.0).min(ctx.w - 24.0), b.start_h.clamp(360.0, 1400.0).min(ctx.h - 24.0));\n    }\n    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;')
+          sub(S, 'let list = 30.0\n        + pinned', 'let list = if custom(st) { height(st) } else { 30.0\n        + pinned')
           sub(S, 'TILE };\n    ui.out.body', 'TILE }\n    };\n    ui.out.body')
-          sub(S, 'let mut a = ui.p.area();\n    ui.text(tr("Pinned")', 'let mut a = ui.p.area();\n    if let Some(m) = mine() {\n        return groups(ui, a, &m);\n    }\n    ui.text(tr("Pinned")')
-          sub(S, 'act).tip = Some(l.into());\n    }\n', '''act).tip = Some(l.into());
+          sub(S, 'let mut a = ui.p.area();\n    ui.text(tr("Pinned")', 'let mut a = ui.p.area();\n    if custom(st) {\n        return groups(ui, a);\n    }\n    ui.text(tr("Pinned")')
+          sub(S, 'act).tip = Some(l.into());\n    }\n', """act).tip = Some(l.into());
               }
-              let file = start_file();
-              if !file.exists() {
-                  let _ = std::fs::write(&file, template(st));
-              }
+              let pins = pinned(st);
+              let toggle = change(move |c| {
+                  c.bar.start_edit ^= true;
+                  if c.bar.start_edit && c.bar.groups.is_empty() {
+                      c.bar.groups.push(Group { name: "Favorites".into(), tint: TINTS[0], span: 6, apps: pins.clone() });
+                  }
+              });
               let b = foot.cut_right(40.0);
-              let label = "Customize Start (save the file, then reopen Start)";
-              ui.icon_button(b.center(36.0, 36.0), '\\u{E70F}', label, Act::Url(file.to_string_lossy().into_owned())).tip = Some(label.into());
-          ''')
+              let label = if st.cfg.bar.start_edit { "Done editing" } else { "Edit Start" };
+              let glyph = if st.cfg.bar.start_edit { '\\u{E73E}' } else { '\\u{E70F}' };
+              ui.icon_button(b.center(36.0, 36.0), glyph, label, toggle).tip = Some(label.into());
+          """)
           with open('crates/' + S, 'a', encoding='utf-8', newline='\n') as out:
-              out.write('''
-          struct Group {
-              name: String,
-              tint: smooth_core::color::Color,
-              /// Out of 6: the width of the box, and how many apps fit in one row of it.
-              span: usize,
-              apps: Vec<String>,
-          }
-          struct Mine {
-              width: f32,
-              height: f32,
-              groups: Vec<Group>,
+              out.write(r"""
+          use smooth_core::config::{Config, Group};
+
+          const TINTS: [u32; 8] = [0x3b82f6, 0x34c759, 0xff453a, 0xaf52de, 0xff9f0a, 0xff5fa2, 0x14b8a6, 0x8e8e93];
+
+          fn custom(st: &State) -> bool {
+              st.cfg.bar.start_edit || !st.cfg.bar.groups.is_empty()
           }
 
-          fn start_file() -> std::path::PathBuf {
-              smooth_platform::util::data_dir().join("start.txt")
+          fn change(f: impl Fn(&mut Config) + 'static) -> Act {
+              Act::Set(std::rc::Rc::new(f))
           }
 
-          fn template(st: &State) -> String {
-              let mut t = String::from(
-                  "# Your Start menu. Remove the # in front of lines to use them, save, and reopen Start.\\r\\n\\
-                   # Category: [Name | color | size]  color: blue green red purple orange pink gray or #rrggbb\\r\\n\\
-                   # size: small, medium or large. Under it, one app name per line, as Start shows it.\\r\\n\\
-                   # Delete or comment out every category to get the normal Start back.\\r\\n\\r\\n\\
-                   # width=640\\r\\n# height=600\\r\\n\\r\\n# [Favorites | blue | large]\\r\\n",
-              );
-              for id in pinned(st) {
-                  t.push_str(&format!("# {}\\r\\n", st.app_name(&id)));
-              }
-              t
+          fn chosen(st: &State) -> usize {
+              st.cfg.bar.start_sel.min(st.cfg.bar.groups.len().saturating_sub(1))
           }
 
-          /// The person's categories, if there is at least one.
-          fn mine() -> Option<Mine> {
-              use smooth_core::color::rgb;
-              let text = std::fs::read_to_string(start_file()).ok()?;
-              let mut m = Mine { width: 640.0, height: 600.0, groups: Vec::new() };
-              for line in text.trim_start_matches('\\u{feff}').lines().map(str::trim) {
-                  if line.is_empty() || line.starts_with('#') {
-                      continue;
-                  }
-                  if let Some(head) = line.strip_prefix('[') {
-                      let mut part = head.trim_end_matches(']').split('|').map(str::trim);
-                      let name = part.next().unwrap_or("").to_string();
-                      let color = part.next().unwrap_or("").to_lowercase();
-                      let tint = match color.as_str() {
-                          "green" => rgb(0x34c759),
-                          "red" => rgb(0xff453a),
-                          "purple" => rgb(0xaf52de),
-                          "orange" => rgb(0xff9f0a),
-                          "pink" => rgb(0xff5fa2),
-                          "gray" => rgb(0x8e8e93),
-                          c => rgb(c.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0x3b82f6)),
-                      };
-                      let span = match part.next().unwrap_or("").to_lowercase().as_str() {
-                          "small" => 2,
-                          "medium" => 3,
-                          _ => 6,
-                      };
-                      m.groups.push(Group { name, tint, span, apps: Vec::new() });
-                  } else if let Some(g) = m.groups.last_mut() {
-                      g.apps.push(line.to_string());
-                  } else if let Some((key, value)) = line.split_once('=') {
-                      match (key.trim(), value.trim().parse::<f32>()) {
-                          ("width", Ok(v)) => m.width = v.clamp(560.0, 1000.0),
-                          ("height", Ok(v)) => m.height = v.clamp(320.0, 1400.0),
-                          _ => {}
-                      }
-                  }
-              }
-              (!m.groups.is_empty()).then_some(m)
-          }
-
-          /// Rows of boxes that fit side by side, each row with its height.
-          fn rows(m: &Mine) -> Vec<(f32, Vec<&Group>)> {
-              let mut out: Vec<(f32, Vec<&Group>)> = Vec::new();
+          /// Rows of boxes that fit side by side: each row's height, and which boxes.
+          fn rows(st: &State) -> Vec<(f32, Vec<usize>)> {
+              let mut out: Vec<(f32, Vec<usize>)> = Vec::new();
               let mut used = 6;
-              for g in &m.groups {
-                  let h = 34.0 + g.apps.len().div_ceil(g.span).max(1) as f32 * TILE + 8.0;
-                  if used + g.span > 6 {
+              for (i, g) in st.cfg.bar.groups.iter().enumerate() {
+                  let span = g.span.clamp(2, 6);
+                  let h = 34.0 + g.apps.len().div_ceil(span).max(1) as f32 * TILE + 8.0;
+                  if used + span > 6 {
                       out.push((0.0, Vec::new()));
                       used = 0;
                   }
-                  used += g.span;
+                  used += span;
                   if let Some(row) = out.last_mut() {
                       row.0 = row.0.max(h);
-                      row.1.push(g);
+                      row.1.push(i);
                   }
               }
               out
           }
 
-          fn height(m: &Mine) -> f32 {
-              rows(m).iter().map(|r| r.0 + 10.0).sum()
+          /// Apps that can still be added to the chosen box.
+          fn offered(st: &State) -> Vec<String> {
+              let wanted = st.draft(Field::Clips).to_lowercase();
+              let has = st.cfg.bar.groups.get(chosen(st));
+              st.apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted) && !has.is_some_and(|g| g.apps.contains(&a.id))).take(36).map(|a| a.id.clone()).collect()
           }
 
-          fn groups(ui: &mut Ui, mut a: Rect, m: &Mine) {
+          fn height(st: &State) -> f32 {
+              let boxes: f32 = rows(st).iter().map(|r| r.0 + 10.0).sum();
+              if st.cfg.bar.start_edit {
+                  boxes + 200.0 + offered(st).len().div_ceil(COLS) as f32 * TILE
+              } else {
+                  boxes
+              }
+          }
+
+          fn chip(ui: &mut Ui, row: &mut Rect, label: &str, act: Act) {
+              let c = ui.c;
+              let r = row.cut_left(ui.p.measure(label, 12.0, 600) + 22.0).inset(0.0, 3.0);
+              row.cut_left(6.0);
+              ui.p.fill(r, r.h / 2.0, c.track);
+              ui.center(label, r, 12.0, 600, c.text);
+              ui.spot(r, label, r.h / 2.0, act);
+          }
+
+          fn tools(ui: &mut Ui, a: &mut Rect) {
               let (st, c) = (ui.st, ui.c);
+              let mut row = a.cut_top(34.0);
+              chip(ui, &mut row, "Narrower", change(|c| c.bar.start_w = (c.bar.start_w - 40.0).max(560.0)));
+              chip(ui, &mut row, "Wider", change(|c| c.bar.start_w = (c.bar.start_w + 40.0).min(1000.0)));
+              chip(ui, &mut row, "Shorter", change(|c| c.bar.start_h = (c.bar.start_h - 40.0).max(360.0)));
+              chip(ui, &mut row, "Taller", change(|c| c.bar.start_h = (c.bar.start_h + 40.0).min(1400.0)));
+              chip(ui, &mut row, "+ Category", change(|c| {
+                  c.bar.start_sel = c.bar.groups.len();
+                  let tint = TINTS[c.bar.groups.len() % TINTS.len()];
+                  c.bar.groups.push(Group { name: "New category".into(), tint, span: 3, apps: Vec::new() });
+              }));
+              let i = chosen(st);
+              let Some(g) = st.cfg.bar.groups.get(i) else { return };
+              let mut row = a.cut_top(40.0);
+              ui.field(row.cut_left(200.0).inset(0.0, 3.0), Field::Filter, "Type a new name", None, 13.0);
+              row.cut_left(6.0);
+              let typed = st.draft(Field::Filter).trim().to_string();
+              chip(ui, &mut row, "Rename", change(move |c| {
+                  if let (Some(g), false) = (c.bar.groups.get_mut(i), typed.is_empty()) {
+                      g.name = typed.clone();
+                  }
+              }));
+              let size = match g.span { 2 => "Small", 3 => "Medium", _ => "Large" };
+              chip(ui, &mut row, size, change(move |c| {
+                  if let Some(g) = c.bar.groups.get_mut(i) {
+                      g.span = match g.span { 2 => 3, 3 => 6, _ => 2 };
+                  }
+              }));
+              chip(ui, &mut row, "Move up", change(move |c| {
+                  if i > 0 && i < c.bar.groups.len() {
+                      c.bar.groups.swap(i, i - 1);
+                      c.bar.start_sel = i - 1;
+                  }
+              }));
+              chip(ui, &mut row, "Delete", change(move |c| {
+                  if i < c.bar.groups.len() {
+                      c.bar.groups.remove(i);
+                  }
+              }));
+              let mut row = a.cut_top(34.0);
+              for t in TINTS {
+                  let r = row.cut_left(28.0).center(22.0, 22.0);
+                  row.cut_left(6.0);
+                  ui.p.fill(r, 11.0, smooth_core::color::rgb(t));
+                  ui.spot(r, "Color", 11.0, change(move |c| {
+                      if let Some(g) = c.bar.groups.get_mut(i) {
+                          g.tint = t;
+                      }
+                  }));
+              }
+              ui.text("Click a category's name to select it. Click an app inside to remove it.", a.cut_top(24.0), 12.0, 400, c.faint);
+          }
+
+          fn groups(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              let edit = st.cfg.bar.start_edit;
+              if edit {
+                  tools(ui, &mut a);
+              }
               let unit = a.w / 6.0;
-              for (h, row) in rows(m) {
+              for (h, row) in rows(st) {
                   let band = a.cut_top(h);
                   a.cut_top(10.0);
                   let mut x = band.x;
-                  for g in row {
-                      let w = unit * g.span as f32;
+                  for i in row {
+                      let g = &st.cfg.bar.groups[i];
+                      let span = g.span.clamp(2, 6);
+                      let w = unit * span as f32;
                       let mut b = rect(x + 4.0, band.y, w - 8.0, h);
                       x += w;
-                      ui.p.fill(b, 18.0, g.tint.alpha(0.16));
-                      ui.text(&g.name, b.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.text);
-                      for line in g.apps.chunks(g.span) {
-                          for (wanted, r) in line.iter().zip(b.cut_top(TILE).columns(g.span, 0.0)) {
-                              let low = wanted.to_lowercase();
-                              let app = st.apps.iter().find(|p| p.name.to_lowercase() == low).or_else(|| st.apps.iter().find(|p| p.name.to_lowercase().contains(&low)));
-                              match app {
-                                  Some(p) => tile(ui, r, &p.id),
-                                  None => ui.center(&format!("? {wanted}"), r, 11.5, 400, c.faint),
+                      let strong = if edit && i == chosen(st) { 0.34 } else { 0.16 };
+                      ui.p.fill(b, 18.0, smooth_core::color::rgb(g.tint).alpha(strong));
+                      let head = b.cut_top(34.0);
+                      ui.text(&g.name, head.inset(14.0, 0.0), 13.0, 600, c.text);
+                      if edit {
+                          ui.spot(head, &g.name, 12.0, change(move |c| c.bar.start_sel = i));
+                      }
+                      for line in g.apps.chunks(span) {
+                          for (id, r) in line.iter().zip(b.cut_top(TILE).columns(span, 0.0)) {
+                              if edit {
+                                  let gone = id.clone();
+                                  small(ui, r, id, change(move |c| {
+                                      if let Some(g) = c.bar.groups.get_mut(i) {
+                                          g.apps.retain(|a| *a != gone);
+                                      }
+                                  }));
+                              } else {
+                                  tile(ui, r, id);
                               }
                           }
                       }
                   }
               }
+              if edit {
+                  let i = chosen(st);
+                  ui.text("Add apps to the selected category", a.cut_top(34.0), 13.0, 600, c.dim);
+                  ui.field(a.cut_top(42.0).inset(0.0, 4.0), Field::Clips, "Find an app", None, 13.0);
+                  for line in offered(st).chunks(COLS) {
+                      for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                          let new = id.clone();
+                          small(ui, r, id, change(move |c| {
+                              if let Some(g) = c.bar.groups.get_mut(i) {
+                                  g.apps.push(new.clone());
+                              }
+                          }));
+                      }
+                  }
+              }
           }
-          ''')
+
+          /// An app as it looks while editing: a click changes the menu and starts nothing.
+          fn small(ui: &mut Ui, r: Rect, id: &str, act: Act) {
+              let name = ui.st.app_name(id);
+              let q = r.inset(4.0, 3.0);
+              ui.spot(q, &name, 16.0, act);
+              ui.picture(&IconRef::App(id.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
+              ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
+          }
+          """)
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
