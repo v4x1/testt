@@ -247,7 +247,7 @@ jobs:
                   return g.tall.clamp(2, 4);
               }
               let all = g.apps.len().div_ceil(6).max(1);
-              if g.tall == 9 { all } else { all.min(2) }
+              if g.tall == 9 { all } else { 0 }
           }
 
           /// Each box's place: number, column, top, width and height. A box goes where it can sit highest.
@@ -451,7 +451,7 @@ jobs:
               let mut row = a.cut_top(34.0);
               chip(ui, &mut row, "+ Loose apps", change(|c| {
                   c.bar.start_sel = c.bar.groups.len();
-                  c.bar.groups.push(Group { name: "Apps".into(), tint: 0, span: 6, tall: 2, apps: Vec::new() });
+                  c.bar.groups.push(Group { name: "Apps".into(), tint: 0, span: 6, tall: 9, apps: Vec::new() });
               }));
               let on = if st.cfg.bar.show_recent { "✓ Recent files" } else { "Recent files" };
               chip(ui, &mut row, on, change(|c| c.bar.show_recent ^= true));
@@ -529,7 +529,7 @@ jobs:
                   } else if loose(g) {
                       change(move |c| {
                           if let Some(g) = c.bar.groups.get_mut(i) {
-                              g.tall = if g.tall == 9 { 2 } else { 9 };
+                              g.tall = if g.tall == 9 { 0 } else { 9 };
                           }
                       })
                   } else {
@@ -544,7 +544,6 @@ jobs:
                   if loose(g) {
                       let arrow = if g.tall == 9 { '\u{E70E}' } else { '\u{E70D}' };
                       ui.p.icon(arrow, rect(label.right() - 24.0, label.y + 9.0, 16.0, 16.0), 10.0, c.dim);
-                      chip(ui, &mut head, "All apps ›", change(|c| c.bar.start_open = EVERY));
                   }
                   let cols = cols_of(g);
                   let room = cols * rows_of(g);
@@ -690,10 +689,53 @@ jobs:
           sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub start_open: usize,')
           sub(C, 'show_all: false,', 'show_all: false,\n            start_open: 0,')
           A = 'shell/src/app.rs'
-          sub(A, 'self.st.drafts.insert(Field::Search, TextBox::default());', 'self.st.drafts.insert(Field::Search, TextBox::default());\n                self.st.cfg.bar.start_open = 0;\n                crate::views::start::reset();')
+          sub(A, 'self.st.drafts.insert(Field::Search, TextBox::default());', 'self.st.drafts.insert(Field::Search, TextBox::default());\n                self.st.cfg.bar.start_open = 0;\n                self.st.cfg.bar.start_edit = false;\n                crate::views::start::reset();')
           sub(A, '    Stats,\n', '    Stats,\n    Glide,\n')
           sub(A, 'Tick::Second => {\n', 'Tick::Glide => self.dirty |= topic::VIEW,\n            Tick::Second => {\n')
           sub(A, 'let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();', 'if crate::views::start::moving() {\n            self.later(Tick::Glide, 15);\n        }\n        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();')
+
+          # recent files are fetched when the section is on
+          sub(A, 'if self.st.cfg.search.recent {', 'if self.st.cfg.search.recent || self.st.cfg.bar.show_recent {')
+          # minimised full-screen games need the switch as well as the restore
+          sub('platform/src/wins.rs', 'if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {', 'if IsIconic(w).as_bool() {\n            let _ = ShowWindowAsync(w, SW_RESTORE);')
+          # desktop shortcuts, including game links, count as apps
+          P = 'platform/src/apps.rs'
+          sub(P, 'let entries = Entries::new(entries());', 'let extra = desktop(&v);\n    v.extend(extra);\n    let entries = Entries::new(entries());')
+          sub(P, '/// Reports whenever apps are installed or removed', """fn desktop(known: &[App]) -> Vec<App> {
+              use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop};
+              let mut out = vec![];
+              for dir in [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(known_dir) {
+                  for file in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+                      let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+                      let game = ext == "url" && std::fs::read_to_string(&file).is_ok_and(|t| t.lines().any(|l| l.starts_with("URL=") && !l.starts_with("URL=http")));
+                      let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+                      if (ext == "lnk" || game) && !known.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                          out.push(App { id: file.to_string_lossy().into_owned(), name: name.to_string(), ..Default::default() });
+                      }
+                  }
+              }
+              out
+          }
+
+          /// Reports whenever apps are installed or removed""")
+          # middle bubble only when needed; softer shadow that can be switched off
+          sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub pill_auto: bool,\n    pub no_shadow: bool,')
+          sub(C, 'show_all: false,', 'show_all: false,\n            pill_auto: false,\n            no_shadow: false,')
+          L = 'shell/src/layout.rs'
+          sub(L, '// The apps take what the others leave.', 'if st.cfg.bar.pill_auto && grown.is_none() && !matches!(st.pill(), Pill::Media | Pill::Toast | Pill::Shot | Pill::Volume | Pill::Timer | Pill::Code) {\n        items.retain(|i| i.kind != Island::Pill);\n    }\n    // The apps take what the others leave.')
+          p = 'crates/' + L
+          s = open(p, encoding='utf-8').read()
+          open(p, 'w', encoding='utf-8', newline='\n').write(s.replace('pub const STRIP', 'use crate::state::Pill;\n\npub const STRIP', 1))
+          O = 'shell/src/overlay.rs'
+          sub(O, 'st.cfg.bar.floating_panels ||', 'st.cfg.bar.floating_panels || st.cfg.bar.pill_auto ||')
+          p = 'crates/' + O
+          s = open(p, encoding='utf-8').read()
+          a = s.index('{', s.index('fn shadow(')) + 1
+          open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + '\n        if st.cfg.bar.no_shadow {\n            return 0.0;\n        }' + s[a:])
+          G = 'compose/src/glass.rs'
+          sub(G, '.powi(3) * 0.62;', '.powi(3) * 0.34;')
+          sub(G, '.powi(2) * 0.30;', '.powi(2) * 0.14;')
+          sub('shell/src/views/settings.rs', 'l.toggle(tr("Free placement")', 'l.toggle(tr("Middle bubble only when needed"), tr("Shows for music, video and notifications"), cfg.bar.pill_auto, |c| c.bar.pill_auto ^= true);\n            l.toggle(tr("No shadows"), tr("Restart Smooth if it does not change at once"), cfg.bar.no_shadow, |c| c.bar.no_shadow ^= true);\n            l.toggle(tr("Free placement")')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
