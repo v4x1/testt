@@ -76,7 +76,7 @@ jobs:
           sub('shell/src/layout.rs', '    if let Some((i, s)) = grown {\n        // A panel',
               '    if st.cfg.bar.free {\n        for p in &mut placed {\n            if let Some(s) = st.cfg.bar.spots.iter().find(|s| s.0 == p.kind) {\n                p.x = (s.1 - p.w / 2.0).min(ctx.w - p.w - MARGIN).max(MARGIN);\n            }\n        }\n    }\n    if let Some((i, s)) = grown {\n        // A panel')
           I = 'shell/src/input.rs'
-          sub(I, '// The first island to the right of the pointer comes after it.', 'if self.st.cfg.bar.free {\n            return;\n        }\n        // The first island to the right of the pointer comes after it.')
+          sub(I, '// The first island to the right of the pointer comes after it.', 'if self.st.cfg.bar.free && !self.st.cfg.bar.full {\n            return;\n        }\n        // The first island to the right of the pointer comes after it.')
           p = 'crates/' + I
           s = open(p, encoding='utf-8').read()
           old = 'Grab::Island(..) => {\n                self.shown.held = None;'
@@ -811,7 +811,16 @@ jobs:
                           end -= p.w + GAP;
                       }
                   }
-                  for p in placed.iter_mut().rev() {
+                  // With the apps in the middle, what is ordered before them goes left, the rest right.
+                  let split = if st.cfg.bar.align_left { 0 } else { placed.iter().position(|p| p.kind == Island::Apps).unwrap_or(0) };
+                  let mut start = MARGIN;
+                  for p in placed.iter_mut().take(split) {
+                      if p.kind != Island::Status {
+                          p.x = start;
+                          start += p.w + GAP;
+                      }
+                  }
+                  for p in placed.iter_mut().skip(split).rev() {
                       if p.kind != Island::Status && p.kind != Island::Apps {
                           p.x = end - p.w;
                           end -= p.w + GAP;
@@ -820,7 +829,7 @@ jobs:
                   for p in &mut placed {
                       if p.kind == Island::Apps {
                           let x = if st.cfg.bar.align_left { MARGIN } else { (ctx.w - p.w) / 2.0 };
-                          p.x = x.min(end - p.w).max(MARGIN);
+                          p.x = x.min(end - p.w).max(start);
                       }
                   }
               }
@@ -833,7 +842,10 @@ jobs:
                       s.glass.bare(st.cfg.bar.full)?;
                   }
                   if st.cfg.bar.full && self.side == Side::Here && !self.kept_off {
-                      let tall = layout::STRIP * self.scale;
+                      // As tall as puts what is on it in the middle: twice the way from the edge to the middle of the apps.
+                      let middle = self.bar.iter().find(|b| b.0 == Island::Apps).map(|b| b.1.rect.y + b.1.rect.h / 2.0);
+                      let bottom = st.cfg.bar.edge == Edge::Bottom;
+                      let tall = middle.map_or(layout::STRIP, |m| 2.0 * if bottom { self.m.h as f32 / self.scale - m } else { m }) * self.scale;
                       let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 - tall } else { 0.0 };
                       if self.back.is_none() {
                           let g = smooth_compose::glass::Glass::new(&self.gfx, size)?;
@@ -933,11 +945,77 @@ jobs:
 
           # full bar: a flat bar, so nothing swells, squeezes or rises under the pointer
           sub(I, 'if !down || island && !self.motion.reduced {', 'if !down || island && !self.motion.reduced && !self.st.cfg.bar.full {')
-          sub(I, 'self.screens[n].magnify(at.map(|a| a.0), self.motion);', 'self.screens[n].magnify(at.map(|a| a.0).filter(|_| !self.st.cfg.bar.full), self.motion);')
+          sub(I, 'self.screens[n].magnify(at.map(|a| a.0), self.motion);', 'self.screens[n].magnify(at.map(|a| a.0), self.motion);')
           sub(O, 's.glass.lift(if up && !motion.reduced {', 's.glass.lift(if up && !motion.reduced && !st.cfg.bar.full {')
 
           # the desktop line sits against the screen's edge
           sub(B, 'smooth_core::rect(r.x + 3.0,', 'smooth_core::rect(r.x + r.w - 2.0,')
+
+          def edit(f, old, new):
+              sub(f, old, new)
+          # the desktop line: longer, a little in from the edge, with a square highlight
+          edit(B, 'f.add(20.0, |ui, r| {', 'f.add(14.0, |ui, r| {')
+          edit(B, 'smooth_core::rect(r.x + r.w - 2.0, r.cy() - 12.0, 1.0, 24.0)', 'smooth_core::rect(r.x + r.w - 3.0, r.cy() - 16.0, 1.0, 32.0)')
+          edit(B, '.drag = Some("desktop".into());\n                });', '.drag = Some("desktop".into());\n                });\n                f.gap(6.0);')
+          # scrolling changes the volume over the middle bubble only
+          edit(I, 'What::Island(Island::Pill | Island::Apps | Island::Status)', 'What::Island(Island::Pill)')
+          # no to-do list
+          edit('shell/src/views/home.rs', '(h.todo, Tab::Todo)', '(false, Tab::Todo)')
+          # quick settings: no power, settings, lock or "is listening"
+          Q = 'shell/src/views/quick.rs'
+          p = 'crates/' + Q
+          s = open(p, encoding='utf-8').read()
+          a = s.index('    ui.icon_button(foot.cut_right(36.0), g::POWER')
+          b = s.index('    if let Some(b) = &st.battery {', a)
+          s = s[:a] + s[b:]
+          a = s.index('    } else if let Some(m) = st.in_use.microphone.first() {', s.index('let mut foot = a.cut_top(36.0);'))
+          b = s.index('\n    }\n}', a)
+          s = s[:a] + s[b:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(s)
+          edit(Q, '_ if n.bluetooth.is_none() => tr("Not available"),', '_ if n.bluetooth.is_none() => "Not supported on this PC",')
+          # drag a background icon down to the bar to pin it, and off the bar to unpin it
+          edit(Q, 's.tip = Some(tip);\n    ui.picture(&IconRef::File(format!("tray:{i}"))', 's.tip = Some(tip);\n    s.drag = Some(format!("tray|{i}"));\n    ui.picture(&IconRef::File(format!("tray:{i}"))')
+          edit(I, 'match (slot, drag.clone()) {', """match (slot, drag.clone()) {
+                              (_, Some(key)) if far > APP_DRAG && key.starts_with("tray|") => {
+                                  let (slot, place) = (*slot, *place);
+                                  self.feel(n, slot, place, None);
+                                  self.grab = Grab::App(key, h);
+                              }""")
+          edit(I, 'let id = id.clone();\n        if id.starts_with("start|") {', 'let id = id.clone();\n        if id.starts_with("tray|") {\n            return;\n        }\n        if id.starts_with("start|") {')
+          edit(I, 'fn drop_app(&mut self, n: usize, _id: &str) {', """fn drop_app(&mut self, n: usize, _id: &str) {
+                  if let Some(i) = _id.strip_prefix("tray|").and_then(|i| i.parse::<usize>().ok()) {
+                      let s = &self.screens[n];
+                      let (_, y) = s.point(self.last.0 - s.m.x, self.last.1 - s.m.y);
+                      let on_bar = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                          y >= s.m.h as f32 / s.scale - crate::layout::STRIP
+                      } else {
+                          y <= crate::layout::STRIP
+                      };
+                      if let Some(key) = self.st.tray.get(i).map(|t| t.pin_key.clone()) {
+                          if on_bar != self.st.cfg.bar.tray_pins.contains(&key) {
+                              self.set(|c| c.bar.toggle_tray_pin(&key));
+                          }
+                      }
+                      return;
+                  }""")
+          # settings: choose the bar's style first, and only see what applies to it
+          p = 'crates/shell/src/views/settings.rs'
+          lines = open(p, encoding='utf-8').read().split('\n')
+          out = []
+          for line in lines:
+              if 'l.toggle(tr("Full bar mode")' in line:
+                  continue
+              if any(f'l.toggle(tr("{x}")' in line for x in ('Floating panels', 'Free placement', 'No shadows')):
+                  line = 'if !cfg.bar.full {' + line + '}'
+              out.append(line)
+              if 'Page::Bar => {' in line:
+                  out.append('l.section(tr("Bar style"));\nl.pick(tr("Bar style"), tr("Each style shows its own options"), picks!(cfg.bar.full, bar.full; tr("Bubbles") => false, tr("Full bar") => true));')
+          open(p, 'w', encoding='utf-8', newline='\n').write('\n'.join(out))
+          # after something full screen, look again quickly instead of waiting two seconds
+          edit(A, 'self.covered = covered;\n        self.aside();', 'self.covered = covered;\n        if !self.covered.is_empty() {\n            self.later(Tick::Look, 120);\n        }\n        self.aside();')
+
+          # a bigger Start mark
+          sub(B, 'r: a.center(icon, icon), draw: Drawn::Mark', 'r: a.center(icon * 1.3, icon * 1.3), draw: Drawn::Mark')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
