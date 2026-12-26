@@ -736,6 +736,10 @@ jobs:
           sub(G, '.powi(3) * 0.62;', '.powi(3) * 0.34;')
           sub(G, '.powi(2) * 0.30;', '.powi(2) * 0.14;')
           sub('shell/src/views/settings.rs', 'l.toggle(tr("Free placement")', 'l.toggle(tr("Middle bubble only when needed"), tr("Shows for music, video and notifications"), cfg.bar.pill_auto, |c| c.bar.pill_auto ^= true);\n            l.toggle(tr("No shadows"), tr("Restart Smooth if it does not change at once"), cfg.bar.no_shadow, |c| c.bar.no_shadow ^= true);\n            l.toggle(tr("Free placement")')
+
+          # redraw the bubbles as soon as the shadow switch changes
+          sub(A, 'if was.look != now.look || was.general.language != now.general.language {', 'if was.bar.no_shadow != now.bar.no_shadow {\n            self.after(Tick::Restyle, 25);\n        }\n        if was.look != now.look || was.general.language != now.general.language {')
+          sub('shell/src/views/settings.rs', 'tr("Restart Smooth if it does not change at once")', 'tr("Removes the shadow under the bubbles")')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
