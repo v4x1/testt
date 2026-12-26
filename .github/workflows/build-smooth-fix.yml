@@ -131,6 +131,9 @@ jobs:
               })
           }
           ''')
+
+          # the middle bubble can be dragged too, with free placement on
+          sub(I, '*i != Island::Pill && self.shown.panel.is_none()', '(*i != Island::Pill || self.st.cfg.bar.free) && self.shown.panel.is_none()')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
