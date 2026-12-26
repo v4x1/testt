@@ -232,12 +232,30 @@ jobs:
               st.cfg.bar.start_sel.min(st.cfg.bar.groups.len().saturating_sub(1))
           }
 
+          /// Cards without a colour are loose apps: the full width, two rows until opened.
+          fn loose(g: &Group) -> bool {
+              g.tint == 0
+          }
+          const EVERY: usize = 9999;
+          const SIZES: [(usize, usize); 4] = [(2, 2), (3, 2), (3, 3), (4, 4)];
+
+          fn cols_of(g: &Group) -> usize {
+              if loose(g) { 6 } else { g.span.clamp(2, 4) }
+          }
+          fn rows_of(g: &Group) -> usize {
+              if !loose(g) {
+                  return g.tall.clamp(2, 4);
+              }
+              let all = g.apps.len().div_ceil(6).max(1);
+              if g.tall == 9 { all } else { all.min(2) }
+          }
+
           /// Each box's place: number, column, top, width and height. A box goes where it can sit highest.
           fn places(st: &State) -> Vec<(usize, usize, f32, usize, f32)> {
               let mut low = [0.0f32; 6];
               let mut out = Vec::new();
               for (i, g) in st.cfg.bar.groups.iter().enumerate() {
-                  let w = g.span.clamp(1, 6);
+                  let w = cols_of(g);
                   let h = 34.0 + rows_of(g) as f32 * TILE + 8.0;
                   let top = |c: usize| low[c..c + w].iter().fold(0.0f32, |m, v| m.max(*v));
                   let col = (0..=6 - w).min_by(|a, b| top(*a).total_cmp(&top(*b))).unwrap_or(0);
@@ -248,8 +266,30 @@ jobs:
               out
           }
 
-          fn rows_of(g: &Group) -> usize {
-              g.apps.len().div_ceil(g.span.clamp(1, 6)).max(g.tall.clamp(1, 5))
+          thread_local!(static SHOWN: std::cell::RefCell<std::collections::HashMap<usize, [f32; 4]>> = Default::default());
+          thread_local!(static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+          /// Where something is drawn now, on its way to `to`. Something new starts at `from`.
+          fn glide(key: usize, from: [f32; 4], to: [f32; 4]) -> [f32; 4] {
+              SHOWN.with(|m| {
+                  let mut m = m.borrow_mut();
+                  let now = m.entry(key).or_insert(from);
+                  for (n, t) in now.iter_mut().zip(to) {
+                      if (t - *n).abs() > 0.8 {
+                          *n += (t - *n) * 0.28;
+                          MOVING.set(true);
+                      } else {
+                          *n = t;
+                      }
+                  }
+                  *now
+              })
+          }
+          pub fn moving() -> bool {
+              MOVING.take()
+          }
+          pub fn reset() {
+              SHOWN.with(|m| m.borrow_mut().clear());
           }
 
           /// Apps that can still be added to the chosen box.
@@ -259,7 +299,17 @@ jobs:
               st.apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted) && !has.is_some_and(|g| g.apps.contains(&a.id))).map(|a| a.id.clone()).collect()
           }
 
+          fn inside(st: &State) -> Vec<String> {
+              match st.cfg.bar.start_open {
+                  EVERY => st.apps.iter().map(|a| a.id.clone()).collect(),
+                  n => st.cfg.bar.groups.get(n.wrapping_sub(1)).map_or_else(Vec::new, |g| g.apps.clone()),
+              }
+          }
+
           fn height(st: &State) -> f32 {
+              if st.cfg.bar.start_open > 0 {
+                  return 56.0 + inside(st).len().div_ceil(COLS).max(1) as f32 * TILE;
+              }
               let boxes = places(st).iter().fold(0.0f32, |m, p| m.max(p.2 + p.4 + 8.0));
               if st.cfg.bar.start_edit {
                   boxes + 150.0 + offered(st).len().div_ceil(COLS) as f32 * TILE
@@ -298,9 +348,10 @@ jobs:
                       let i: usize = part.get(2)?.parse().ok()?;
                       Some(std::rc::Rc::new(move |c: &mut Config| {
                           let unit = (c.bar.start_w - PAD * 2.0) / 6.0;
-                          if let Some(g) = c.bar.groups.get_mut(i) {
-                              g.span = (w + (x - px) / unit).round().clamp(1.0, 6.0) as usize;
-                              g.tall = (h + (y - py) / TILE).round().clamp(1.0, 5.0) as usize;
+                          let (cols, rows) = (w + (x - px) / unit, h + (y - py) / TILE);
+                          let far = |s: &(usize, usize)| (s.0 as f32 - cols).powi(2) + (s.1 as f32 - rows).powi(2);
+                          if let (Some(g), Some(best)) = (c.bar.groups.get_mut(i), SIZES.iter().min_by(|a, b| far(a).total_cmp(&far(b)))) {
+                              (g.span, g.tall) = *best;
                           }
                       }))
                   }
@@ -397,18 +448,10 @@ jobs:
                       }
                   }));
               }
-              let r = row.cut_left(28.0).center(22.0, 22.0);
-              ui.p.fill(r, 11.0, c.track);
-              ui.center("×", r, 13.0, 600, c.text);
-              ui.spot(r, "No background", 11.0, change(move |c| {
-                  if let Some(g) = c.bar.groups.get_mut(i) {
-                      g.tint = 0;
-                  }
-              }));
               let mut row = a.cut_top(34.0);
               chip(ui, &mut row, "+ Loose apps", change(|c| {
                   c.bar.start_sel = c.bar.groups.len();
-                  c.bar.groups.push(Group { name: String::new(), tint: 0, span: 6, tall: 1, apps: Vec::new() });
+                  c.bar.groups.push(Group { name: "Apps".into(), tint: 0, span: 6, tall: 2, apps: Vec::new() });
               }));
               let on = if st.cfg.bar.show_recent { "✓ Recent files" } else { "Recent files" };
               chip(ui, &mut row, on, change(|c| c.bar.show_recent ^= true));
@@ -416,9 +459,45 @@ jobs:
               chip(ui, &mut row, on, change(|c| c.bar.show_all ^= true));
           }
 
+          fn folder(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              let (open, edit) = (st.cfg.bar.start_open, st.cfg.bar.start_edit);
+              let group = st.cfg.bar.groups.get(open.wrapping_sub(1));
+              let ids = inside(st);
+              let tall = 48.0 + ids.len().div_ceil(COLS).max(1) as f32 * TILE;
+              let from = SHOWN.with(|m| m.borrow().get(&(open - 1)).copied()).unwrap_or([a.w / 3.0, 60.0, a.w / 3.0, 80.0]);
+              let [x, y, w, h] = glide(EVERY + 1, from, [0.0, 0.0, a.w, tall]);
+              let card = rect(a.x + x, a.y + y, w, h);
+              let tint = group.filter(|g| g.tint != 0).map_or(c.track, |g| smooth_core::color::rgb(g.tint).alpha(0.2));
+              ui.p.fill(card, 20.0, tint);
+              let mut head = a.cut_top(48.0).inset(10.0, 7.0);
+              chip(ui, &mut head, "‹ Back", change(|c| c.bar.start_open = 0));
+              ui.text(group.map_or("All apps", |g| g.name.as_str()), head.inset(8.0, 0.0), 15.0, 600, c.text);
+              let seen = ((card.bottom() - a.y) / TILE).ceil().max(0.0) as usize;
+              for line in ids.chunks(COLS).take(seen) {
+                  for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                      match (edit, open) {
+                          (true, n) if n != EVERY => {
+                              let gone = id.clone();
+                              small(ui, r, id, change(move |c| {
+                                  if let Some(g) = c.bar.groups.get_mut(n - 1) {
+                                      g.apps.retain(|a| *a != gone);
+                                  }
+                              }), format!("start|in|{}|{id}", n - 1));
+                          }
+                          _ => tile(ui, r, id),
+                      }
+                  }
+              }
+          }
+
           fn groups(ui: &mut Ui, mut a: Rect) {
               let (st, c) = (ui.st, ui.c);
               let edit = st.cfg.bar.start_edit;
+              if st.cfg.bar.start_open > 0 {
+                  return folder(ui, a);
+              }
+              SHOWN.with(|m| m.borrow_mut().remove(&(EVERY + 1)));
               if edit {
                   tools(ui, &mut a);
               }
@@ -426,35 +505,73 @@ jobs:
               let mut bottom = 0.0f32;
               for (i, col, y, w, h) in places(st) {
                   let g = &st.cfg.bar.groups[i];
-                  let whole = rect(left + unit * col as f32 + 4.0, top + y, unit * w as f32 - 8.0, h);
+                  let to = [unit * col as f32 + 4.0, y, unit * w as f32 - 8.0, h];
+                  let [bx, by, bw, bh] = glide(i, to, to);
+                  let whole = rect(left + bx, top + by, bw, bh);
                   let mut b = whole;
-                  bottom = bottom.max(y + h + 8.0);
-                  let strong = if edit && i == chosen(st) { 0.34 } else { 0.16 };
-                  if g.tint != 0 {
-                      ui.p.fill(b, 18.0, smooth_core::color::rgb(g.tint).alpha(strong));
-                  } else if edit {
+                  bottom = bottom.max(by + bh + 8.0);
+                  let chosen_now = edit && i == chosen(st);
+                  if !loose(g) {
+                      ui.p.fill(b, 18.0, smooth_core::color::rgb(g.tint).alpha(if chosen_now { 0.34 } else { 0.16 }));
+                  } else if chosen_now {
                       ui.p.fill(b, 18.0, c.track);
                   }
                   let select = move || change(move |c| c.bar.start_sel = i);
+                  let open = move || change(move |c| c.bar.start_open = i + 1);
                   if edit {
                       ui.spot(whole, &g.name, 18.0, select()).drag = Some(format!("start|box|{i}"));
                   }
-                  let head = b.cut_top(34.0);
-                  ui.text(&g.name, head.inset(14.0, 0.0), 13.0, 600, c.text);
+                  let mut head = b.cut_top(34.0);
+                  let title = head.inset(14.0, 0.0);
+                  ui.text(&g.name, title, 13.0, 600, c.text);
+                  let act = if edit {
+                      select()
+                  } else if loose(g) {
+                      change(move |c| {
+                          if let Some(g) = c.bar.groups.get_mut(i) {
+                              g.tall = if g.tall == 9 { 2 } else { 9 };
+                          }
+                      })
+                  } else {
+                      open()
+                  };
+                  let wide = ui.p.measure(&g.name, 13.0, 600) + 44.0;
+                  let label = head.cut_left(wide.min(head.w));
+                  let spot = ui.spot(label, &g.name, 12.0, act);
                   if edit {
-                      ui.spot(head, &g.name, 12.0, select()).drag = Some(format!("start|head|{i}"));
+                      spot.drag = Some(format!("start|head|{i}"));
                   }
-                  let span = w;
-                  for line in g.apps.chunks(span) {
-                      for (id, r) in line.iter().zip(b.cut_top(TILE).columns(span, 0.0)) {
-                          if edit {
-                              small(ui, r, id, select(), format!("start|in|{i}|{id}"));
-                          } else {
-                              tile(ui, r, id);
+                  if loose(g) {
+                      let arrow = if g.tall == 9 { '\u{E70E}' } else { '\u{E70D}' };
+                      ui.p.icon(arrow, rect(label.right() - 24.0, label.y + 9.0, 16.0, 16.0), 10.0, c.dim);
+                      chip(ui, &mut head, "All apps ›", change(|c| c.bar.start_open = EVERY));
+                  }
+                  let cols = cols_of(g);
+                  let room = cols * rows_of(g);
+                  let over = !loose(g) && g.apps.len() > room;
+                  let shown = if over { room - 1 } else { g.apps.len().min(room) };
+                  // Rows appear as the box grows to hold them.
+                  let seen = (((bh - 34.0) / TILE).round().max(0.0)) as usize;
+                  let cells = shown + usize::from(over);
+                  for row in 0..cells.div_ceil(cols).min(seen) {
+                      for (n, r) in b.cut_top(TILE).columns(cols, 0.0).into_iter().enumerate() {
+                          let at = row * cols + n;
+                          if at < shown {
+                              let id = &g.apps[at];
+                              if edit {
+                                  small(ui, r, id, select(), format!("start|in|{i}|{id}"));
+                              } else {
+                                  tile(ui, r, id);
+                              }
+                          } else if over && at == shown {
+                              let q = r.inset(14.0, 14.0);
+                              ui.p.fill(q, 16.0, c.track);
+                              ui.center(&format!("+{}", g.apps.len() - shown), q, 16.0, 600, c.text);
+                              ui.spot(q, "Show all", 16.0, open());
                           }
                       }
                   }
-                  if edit {
+                  if edit && !loose(g) {
                       let corner = rect(whole.right() - 24.0, whole.bottom() - 24.0, 20.0, 20.0);
                       ui.p.fill(corner, 10.0, c.track);
                       ui.center("⇲", corner, 12.0, 600, c.text);
@@ -568,6 +685,15 @@ jobs:
               SharedStorageAccessManager::AddFile(&file)
           }
           ''')
+
+          # folder state, a fresh start every time, and frames while things glide
+          sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub start_open: usize,')
+          sub(C, 'show_all: false,', 'show_all: false,\n            start_open: 0,')
+          A = 'shell/src/app.rs'
+          sub(A, 'self.st.drafts.insert(Field::Search, TextBox::default());', 'self.st.drafts.insert(Field::Search, TextBox::default());\n                self.st.cfg.bar.start_open = 0;\n                crate::views::start::reset();')
+          sub(A, '    Stats,\n', '    Stats,\n    Glide,\n')
+          sub(A, 'Tick::Second => {\n', 'Tick::Glide => self.dirty |= topic::VIEW,\n            Tick::Second => {\n')
+          sub(A, 'let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();', 'if crate::views::start::moving() {\n            self.later(Tick::Glide, 15);\n        }\n        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
