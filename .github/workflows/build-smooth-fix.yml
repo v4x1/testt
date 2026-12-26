@@ -6,10 +6,41 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           repository: fursonek/smooth
           ref: v0.5.0
+          fetch-depth: 0
+      - name: Add the new features from 0.6.0
+        shell: python
+        env:
+          GIT_AUTHOR_NAME: build
+          GIT_AUTHOR_EMAIL: build@localhost
+          GIT_COMMITTER_NAME: build
+          GIT_COMMITTER_EMAIL: build@localhost
+        run: |
+          import re,sys
+          pat=re.compile(r'^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n',re.S|re.M)
+          def fix(f,pick):
+              s=open(f,encoding='utf-8').read(); open(f,'w',encoding='utf-8',newline='\n').write(pat.sub(lambda m:pick(m.group(1),m.group(2)),s))
+          def keyarms(ours,theirs):
+              if 'Key::Sound' not in theirs: return theirs
+              add='            Key::Sound => toggle(self, What::Quick(Quick::Sound)),\n'
+              if 'Key::Notifications' in theirs and 'Key::Sound' not in ours:
+                  add+=theirs[theirs.index('            Key::Notifications'):].replace('toggle(self, What::Home, false)','toggle(self, What::Home)')
+              elif 'Key::Notifications' in theirs:
+                  add=theirs[theirs.index('            Key::Notifications'):].replace('toggle(self, What::Home, false)','toggle(self, What::Home)')
+              return ours+add
+          import subprocess as sp
+          # from 0.6.0: Ctrl+Esc, clearing the clipboard list, the player on cover or title, Win+Ctrl+V, Win+N
+          for c in ['d307a63', '3404d21', 'c439d43', '7a7a141', '943a41e']:
+              if sp.run(['git', 'cherry-pick', c]).returncode:
+                  assert c in ('7a7a141', '943a41e'), c
+                  for f in sp.check_output(['git', 'diff', '--name-only', '--diff-filter=U'], text=True).split():
+                      fix(f, keyarms if f.endswith('input.rs') else (lambda ours, theirs: theirs))
+                  sp.run(['git', 'add', '-A'], check=True)
+                  sp.run(['git', '-c', 'core.editor=true', 'cherry-pick', '--continue'], check=True)
       - name: Apply changes
         shell: python
         run: |
