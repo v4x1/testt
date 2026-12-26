@@ -284,9 +284,17 @@ jobs:
               st.apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted) && !has.is_some_and(|g| g.apps.contains(&a.id))).map(|a| a.id.clone()).collect()
           }
 
+          fn everyday(st: &State) -> Vec<String> {
+              let tool = |t: &str| {
+                  let t = t.to_lowercase();
+                  t.ends_with(".msc") || t.contains("\\windows\\system32\\")
+              };
+              st.apps.iter().filter(|a| !tool(&a.target)).map(|a| a.id.clone()).collect()
+          }
+
           fn inside(st: &State) -> Vec<String> {
               match st.cfg.bar.start_open {
-                  EVERY => st.apps.iter().map(|a| a.id.clone()).collect(),
+                  EVERY => everyday(st),
                   n => st.cfg.bar.groups.get(n.wrapping_sub(1)).map_or_else(Vec::new, |g| g.apps.clone()),
               }
           }
@@ -304,7 +312,7 @@ jobs:
                       h += 34.0 + st.recent.len().min(6).div_ceil(2) as f32 * 48.0;
                   }
                   if st.cfg.bar.show_all {
-                      h += 34.0 + st.apps.len().div_ceil(COLS) as f32 * TILE;
+                      h += 34.0 + everyday(st).len().div_ceil(COLS) as f32 * TILE;
                   }
                   h
               }
@@ -578,9 +586,9 @@ jobs:
               }
               if !edit && st.cfg.bar.show_all {
                   ui.text(tr("All apps"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-                  for line in st.apps.chunks(COLS) {
-                      for (app, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-                          tile(ui, r, &app.id);
+                  for line in everyday(st).chunks(COLS) {
+                      for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                          tile(ui, r, id);
                       }
                   }
               }
@@ -759,10 +767,8 @@ jobs:
           sub(O, 'st.cfg.bar.floating_panels ||', 'st.cfg.bar.floating_panels || st.cfg.bar.full ||')
           sub(O, '    panels: ContainerVisual,\n    touch: Touch,', '    panels: ContainerVisual,\n    back: Option<smooth_compose::glass::Glass>,\n    touch: Touch,')
           sub(O, 'wall: None,\n', 'wall: None,\n            back: None,\n')
-          sub(O, 'for (i, s) in old {\n            s.glass.pop_out', """for (i, s) in &self.bar {
-                      // A notification or screenshot stands taller than the bar, so it keeps its own bubble.
-                      let card = *i == Island::Pill && matches!(st.pill(), crate::state::Pill::Toast | crate::state::Pill::Shot);
-                      s.glass.bare(st.cfg.bar.full && !card)?;
+          sub(O, 'for (i, s) in old {\n            s.glass.pop_out', """for (_, s) in &self.bar {
+                      s.glass.bare(st.cfg.bar.full)?;
                   }
                   if st.cfg.bar.full && self.side == Side::Here && !self.kept_off {
                       let tall = layout::STRIP * self.scale;
@@ -821,6 +827,52 @@ jobs:
                           });
                       }""")
           sub(L, 'let mut end = ctx.w - MARGIN;\n        // Clock', 'let mut end = ctx.w - 2.0;\n        // Clock')
+
+          # icons of game links come from the file they name, so they cannot hold up the other pictures
+          sub(P, 'if let Some(app) = id.strip_prefix(STEAM) {\n        return steam_icon(app, px);\n    }', 'if let Some(app) = id.strip_prefix(STEAM) {\n        return steam_icon(app, px);\n    }\n    if id.to_lowercase().ends_with(".url") {\n        let text = String::from_utf8_lossy(&std::fs::read(id).ok()?).into_owned();\n        let file = text.lines().find_map(|l| l.strip_prefix("IconFile="))?.trim().to_string();\n        return if file.to_lowercase().ends_with(".url") { None } else { icon(&file, px) };\n    }')
+          sub('shell/src/jobs.rs', 'for _ in 0..4 {\n            let (rx, link) = (rx.clone(), link.clone());', 'for _ in 0..8 {\n            let (rx, link) = (rx.clone(), link.clone());')
+
+          # full bar: notifications are no taller than the bar
+          sub(B, 'Pill::Toast => 62.0,', 'Pill::Toast if !st.cfg.bar.full => 62.0,')
+          sub(B, 'rect(r.x, 11.0, r.w, 20.0), 13.5', 'rect(r.x, r.cy() - 19.0, r.w, 20.0), 13.5')
+          sub(B, 'rect(r.x, 31.0, r.w, 18.0)', 'rect(r.x, r.cy() + 1.0, r.w, 18.0)')
+
+          # full bar: the whole end of the bar, up to the screen's corner, shows the desktop
+          sub(B, 'f.add(12.0, |ui, r| {\n                    ui.p.fill(smooth_core::rect(r.cx() - 0.5,', 'f.add(20.0, |ui, r| {\n                    ui.p.fill(smooth_core::rect(r.x + 3.0,')
+          sub(I, 'let Some((slot, place)) = hit else {', """if button == Button::Left && self.st.cfg.bar.full && self.shown.panel.is_none() {
+                      let s = &self.screens[n];
+                      let in_strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                          y >= s.m.h as f32 / s.scale - crate::layout::STRIP
+                      } else {
+                          y <= crate::layout::STRIP
+                      };
+                      if in_strip && x >= s.m.w as f32 / s.scale - 22.0 {
+                          self.show_desktop();
+                          return;
+                      }
+                  }
+                  let Some((slot, place)) = hit else {""")
+
+          # full bar: right-click empty space for the bar's menu, which can also restart the computer
+          sub(I, 'let Some((slot, place)) = hit else {', """if button == Button::Right && self.st.cfg.bar.full && hit.is_none() {
+                      let s = &self.screens[n];
+                      let in_strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                          y >= s.m.h as f32 / s.scale - crate::layout::STRIP
+                      } else {
+                          y <= crate::layout::STRIP
+                      };
+                      if in_strip {
+                          self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                          return;
+                      }
+                  }
+                  let Some((slot, place)) = hit else {""")
+          sub('shell/src/views/menu.rs', 'i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),\n', 'i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),\n                i(g::RESTART, "Restart computer", Act::Session(Session::Restart)),\n')
+
+          # full bar: a flat bar, so nothing swells, squeezes or rises under the pointer
+          sub(I, 'if !down || island && !self.motion.reduced {', 'if !down || island && !self.motion.reduced && !self.st.cfg.bar.full {')
+          sub(I, 'self.screens[n].magnify(at.map(|a| a.0), self.motion);', 'self.screens[n].magnify(at.map(|a| a.0).filter(|_| !self.st.cfg.bar.full), self.motion);')
+          sub(O, 's.glass.lift(if up && !motion.reduced {', 's.glass.lift(if up && !motion.reduced && !st.cfg.bar.full {')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
