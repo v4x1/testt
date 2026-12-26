@@ -153,22 +153,7 @@ jobs:
                           if self.shown.panel.is_some() {
                               self.close(true);
                           } else {
-                              thread_local!(static AWAY: std::cell::RefCell<(Vec<isize>, isize)> = Default::default());
-                              let shown: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
-                              if shown.is_empty() {
-                                  let (mut back, front) = AWAY.with(|a| a.take());
-                                  back.sort_by_key(|w| *w == front);
-                                  for w in back {
-                                      if self.st.wins.iter().any(|x| x.hwnd == w) {
-                                          wins::activate(w);
-                                      }
-                                  }
-                              } else {
-                                  AWAY.with(|a| a.replace((shown.clone(), self.st.active)));
-                                  for w in shown {
-                                      wins::minimize(w);
-                                  }
-                              }
+                              self.show_desktop();
                           }
                       }
                       return;
@@ -813,6 +798,29 @@ jobs:
           sub(A, 'was.bar.no_shadow != now.bar.no_shadow', 'was.bar.no_shadow != now.bar.no_shadow || was.bar.full != now.bar.full')
           sub(I, 'What::Island(Island::Pill | Island::Apps)', 'What::Island(Island::Pill | Island::Apps | Island::Status)')
           sub('shell/src/views/settings.rs', 'l.toggle(tr("No shadows")', 'l.toggle(tr("Full bar mode"), tr("One bar across the screen, like the Windows taskbar"), cfg.bar.full, |c| c.bar.full ^= true);\n            l.toggle(tr("No shadows")')
+
+          # full bar: a line beside the clock shows the desktop, and empty space does nothing
+          DESKTOP = '        thread_local!(static AWAY: std::cell::RefCell<(Vec<isize>, isize)> = Default::default());\n        let shown: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();\n        if shown.is_empty() {\n            let (mut back, front) = AWAY.with(|a| a.take());\n            back.sort_by_key(|w| *w == front);\n            for w in back {\n                if self.st.wins.iter().any(|x| x.hwnd == w) {\n                    wins::activate(w);\n                }\n            }\n        } else {\n            AWAY.with(|a| a.replace((shown.clone(), self.st.active)));\n            for w in shown {\n                wins::minimize(w);\n            }\n        }'
+          p = 'crates/' + I
+          s = open(p, encoding='utf-8').read()
+          s = s.replace('if in_strip && button == Button::Left {', 'if in_strip && button == Button::Left && (self.shown.panel.is_some() || !self.st.cfg.bar.full) {', 1)
+          open(p, 'w', encoding='utf-8', newline='\n').write(s)
+          sub(I, 'let Some((spot, r))', 'if button == Button::Left && place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| s.drag.as_deref() == Some("desktop")) {\n            self.show_desktop();\n            return;\n        }\n        let Some((spot, r))')
+          sub(I, 'fn drag_app(&mut self, n: usize, x: f32) {', """fn show_desktop(&mut self) {
+          BODY
+              }
+
+              fn drag_app(&mut self, n: usize, x: f32) {""".replace('BODY', DESKTOP))
+          sub(B, 'st.clock(20 * 60), 13.5, 600, c.text);\n            });\n            f.gap(6.0);', """st.clock(20 * 60), 13.5, 600, c.text);
+                      });
+                      f.gap(6.0);
+                      if st.cfg.bar.full {
+                          f.add(12.0, |ui, r| {
+                              ui.p.fill(smooth_core::rect(r.cx() - 0.5, r.cy() - 12.0, 1.0, 24.0), 0.5, ui.c.faint);
+                              ui.spot(r, "Show desktop", 4.0, Act::None).drag = Some("desktop".into());
+                          });
+                      }""")
+          sub(L, 'let mut end = ctx.w - MARGIN;\n        // Clock', 'let mut end = ctx.w - 2.0;\n        // Clock')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
