@@ -189,6 +189,8 @@ jobs:
               pub tint: u32,
               /// Out of 6: the width of the box, and the apps in one row of it.
               pub span: usize,
+              /// Rows of apps.
+              pub tall: usize,
               pub apps: Vec<String>,
           }
           """)
@@ -203,7 +205,7 @@ jobs:
               let toggle = change(move |c| {
                   c.bar.start_edit ^= true;
                   if c.bar.start_edit && c.bar.groups.is_empty() {
-                      c.bar.groups.push(Group { name: "Favorites".into(), tint: TINTS[0], span: 6, apps: pins.clone() });
+                      c.bar.groups.push(Group { name: "Favorites".into(), tint: TINTS[0], span: 6, tall: 1, apps: pins.clone() });
                   }
               });
               let b = foot.cut_right(40.0);
@@ -218,7 +220,8 @@ jobs:
           const TINTS: [u32; 8] = [0x3b82f6, 0x34c759, 0xff453a, 0xaf52de, 0xff9f0a, 0xff5fa2, 0x14b8a6, 0x8e8e93];
 
           fn custom(st: &State) -> bool {
-              st.cfg.bar.start_edit || !st.cfg.bar.groups.is_empty()
+              let b = &st.cfg.bar;
+              b.start_edit || b.show_recent || b.show_all || !b.groups.is_empty()
           }
 
           fn change(f: impl Fn(&mut Config) + 'static) -> Act {
@@ -229,67 +232,145 @@ jobs:
               st.cfg.bar.start_sel.min(st.cfg.bar.groups.len().saturating_sub(1))
           }
 
-          /// Rows of boxes that fit side by side: each row's height, and which boxes.
-          fn rows(st: &State) -> Vec<(f32, Vec<usize>)> {
-              let mut out: Vec<(f32, Vec<usize>)> = Vec::new();
-              let mut used = 6;
+          /// Each box's place: number, column, top, width and height. A box goes where it can sit highest.
+          fn places(st: &State) -> Vec<(usize, usize, f32, usize, f32)> {
+              let mut low = [0.0f32; 6];
+              let mut out = Vec::new();
               for (i, g) in st.cfg.bar.groups.iter().enumerate() {
-                  let span = g.span.clamp(2, 6);
-                  let h = 34.0 + g.apps.len().div_ceil(span).max(1) as f32 * TILE + 8.0;
-                  if used + span > 6 {
-                      out.push((0.0, Vec::new()));
-                      used = 0;
-                  }
-                  used += span;
-                  if let Some(row) = out.last_mut() {
-                      row.0 = row.0.max(h);
-                      row.1.push(i);
-                  }
+                  let w = g.span.clamp(1, 6);
+                  let h = 34.0 + rows_of(g) as f32 * TILE + 8.0;
+                  let top = |c: usize| low[c..c + w].iter().fold(0.0f32, |m, v| m.max(*v));
+                  let col = (0..=6 - w).min_by(|a, b| top(*a).total_cmp(&top(*b))).unwrap_or(0);
+                  let y = top(col);
+                  low[col..col + w].iter_mut().for_each(|v| *v = y + h + 8.0);
+                  out.push((i, col, y, w, h));
               }
               out
           }
 
+          fn rows_of(g: &Group) -> usize {
+              g.apps.len().div_ceil(g.span.clamp(1, 6)).max(g.tall.clamp(1, 5))
+          }
+
           /// Apps that can still be added to the chosen box.
           fn offered(st: &State) -> Vec<String> {
-              let wanted = st.draft(Field::Clips).to_lowercase();
+              let wanted = st.draft(Field::Search).trim().to_lowercase();
               let has = st.cfg.bar.groups.get(chosen(st));
-              st.apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted) && !has.is_some_and(|g| g.apps.contains(&a.id))).take(36).map(|a| a.id.clone()).collect()
+              st.apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted) && !has.is_some_and(|g| g.apps.contains(&a.id))).map(|a| a.id.clone()).collect()
           }
 
           fn height(st: &State) -> f32 {
-              let boxes: f32 = rows(st).iter().map(|r| r.0 + 10.0).sum();
+              let boxes = places(st).iter().fold(0.0f32, |m, p| m.max(p.2 + p.4 + 8.0));
               if st.cfg.bar.start_edit {
-                  boxes + 200.0 + offered(st).len().div_ceil(COLS) as f32 * TILE
+                  boxes + 150.0 + offered(st).len().div_ceil(COLS) as f32 * TILE
               } else {
-                  boxes
+                  let mut h = boxes;
+                  if st.cfg.bar.show_recent {
+                      h += 34.0 + st.recent.len().min(6).div_ceil(2) as f32 * 48.0;
+                  }
+                  if st.cfg.bar.show_all {
+                      h += 34.0 + st.apps.len().div_ceil(COLS) as f32 * TILE;
+                  }
+                  h
               }
           }
 
-          fn chip(ui: &mut Ui, row: &mut Rect, label: &str, act: Act) {
+          thread_local!(static FROM: std::cell::Cell<(f32, f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0, 0.0)) });
+
+          /// A drag begins: remember where, and how large the thing was.
+          pub fn grabbed(st: &State, key: &str, x: f32, y: f32) {
+              let b = &st.cfg.bar;
+              let part: Vec<&str> = key.splitn(4, '|').collect();
+              let size = match part.get(1) {
+                  Some(&"size") => part.get(2).and_then(|i| i.parse::<usize>().ok()).and_then(|i| b.groups.get(i)).map(|g| (g.span as f32, rows_of(g) as f32)),
+                  _ => None,
+              };
+              let (w, h) = size.unwrap_or((b.start_w, b.start_h));
+              FROM.set((x, y, w, h));
+          }
+
+          /// Sizes follow the pointer while it moves.
+          pub fn dragged(key: &str, x: f32, y: f32) -> Option<Change> {
+              let (px, py, w, h) = FROM.get();
+              let part: Vec<&str> = key.splitn(4, '|').collect();
+              match *part.get(1)? {
+                  "size" => {
+                      let i: usize = part.get(2)?.parse().ok()?;
+                      Some(std::rc::Rc::new(move |c: &mut Config| {
+                          let unit = (c.bar.start_w - PAD * 2.0) / 6.0;
+                          if let Some(g) = c.bar.groups.get_mut(i) {
+                              g.span = (w + (x - px) / unit).round().clamp(1.0, 6.0) as usize;
+                              g.tall = (h + (y - py) / TILE).round().clamp(1.0, 5.0) as usize;
+                          }
+                      }))
+                  }
+                  "menu" => Some(std::rc::Rc::new(move |c: &mut Config| {
+                      c.bar.start_w = (w + x - px).clamp(560.0, 1000.0);
+                      c.bar.start_h = (h - (y - py)).clamp(360.0, 900.0);
+                  })),
+                  _ => None,
+              }
+          }
+
+          /// Something was let go of, over whatever `target` names.
+          pub fn dropped(key: &str, target: Option<&str>) -> Option<Change> {
+              let part: Vec<String> = key.splitn(4, '|').map(String::from).collect();
+              let over: Vec<String> = target.unwrap_or("").splitn(4, '|').map(String::from).collect();
+              let (kind, from, id) = (part.get(1)?.clone(), part.get(2)?.parse::<usize>().ok()?, part.get(3).cloned().unwrap_or_default());
+              let to = match over.get(1).map(String::as_str) {
+                  Some("box" | "head" | "in" | "size") => over.get(2).and_then(|i| i.parse::<usize>().ok()),
+                  _ => None,
+              };
+              let before = over.get(3).cloned();
+              Some(std::rc::Rc::new(move |c: &mut Config| {
+                  let groups = &mut c.bar.groups;
+                  let to = to.filter(|t| *t < groups.len());
+                  match kind.as_str() {
+                      "head" => {
+                          if let (Some(t), true) = (to, from < groups.len()) {
+                              let g = groups.remove(from);
+                              groups.insert(t.min(groups.len()), g);
+                              c.bar.start_sel = t;
+                          }
+                      }
+                      "in" | "app" => {
+                          if kind == "in" {
+                              if let Some(g) = groups.get_mut(from) {
+                                  g.apps.retain(|a| *a != id);
+                              }
+                          }
+                          if let Some(g) = to.and_then(|t| groups.get_mut(t)) {
+                              if !g.apps.contains(&id) {
+                                  let at = before.as_ref().and_then(|b| g.apps.iter().position(|a| a == b)).unwrap_or(g.apps.len());
+                                  g.apps.insert(at, id.clone());
+                              }
+                          }
+                      }
+                      _ => {}
+                  }
+              }))
+          }
+
+          fn chip(ui: &mut Ui, row: &mut Rect, label: &str, act: Act) -> Rect {
               let c = ui.c;
               let r = row.cut_left(ui.p.measure(label, 12.0, 600) + 22.0).inset(0.0, 3.0);
               row.cut_left(6.0);
               ui.p.fill(r, r.h / 2.0, c.track);
               ui.center(label, r, 12.0, 600, c.text);
               ui.spot(r, label, r.h / 2.0, act);
+              r
           }
 
           fn tools(ui: &mut Ui, a: &mut Rect) {
               let (st, c) = (ui.st, ui.c);
-              let mut row = a.cut_top(34.0);
-              chip(ui, &mut row, "Narrower", change(|c| c.bar.start_w = (c.bar.start_w - 40.0).max(560.0)));
-              chip(ui, &mut row, "Wider", change(|c| c.bar.start_w = (c.bar.start_w + 40.0).min(1000.0)));
-              chip(ui, &mut row, "Shorter", change(|c| c.bar.start_h = (c.bar.start_h - 40.0).max(360.0)));
-              chip(ui, &mut row, "Taller", change(|c| c.bar.start_h = (c.bar.start_h + 40.0).min(1400.0)));
-              chip(ui, &mut row, "+ Category", change(|c| {
+              let mut row = a.cut_top(40.0);
+              chip(ui, &mut row, "+ Box", change(|c| {
                   c.bar.start_sel = c.bar.groups.len();
                   let tint = TINTS[c.bar.groups.len() % TINTS.len()];
-                  c.bar.groups.push(Group { name: "New category".into(), tint, span: 3, apps: Vec::new() });
+                  c.bar.groups.push(Group { name: "New box".into(), tint, span: 2, tall: 2, apps: Vec::new() });
               }));
               let i = chosen(st);
-              let Some(g) = st.cfg.bar.groups.get(i) else { return };
-              let mut row = a.cut_top(40.0);
-              ui.field(row.cut_left(200.0).inset(0.0, 3.0), Field::Filter, "Type a new name", None, 13.0);
+              ui.field(row.cut_left(170.0).inset(0.0, 3.0), Field::Filter, "New name", None, 13.0);
               row.cut_left(6.0);
               let typed = st.draft(Field::Filter).trim().to_string();
               chip(ui, &mut row, "Rename", change(move |c| {
@@ -297,27 +378,18 @@ jobs:
                       g.name = typed.clone();
                   }
               }));
-              let size = match g.span { 2 => "Small", 3 => "Medium", _ => "Large" };
-              chip(ui, &mut row, size, change(move |c| {
-                  if let Some(g) = c.bar.groups.get_mut(i) {
-                      g.span = match g.span { 2 => 3, 3 => 6, _ => 2 };
-                  }
-              }));
-              chip(ui, &mut row, "Move up", change(move |c| {
-                  if i > 0 && i < c.bar.groups.len() {
-                      c.bar.groups.swap(i, i - 1);
-                      c.bar.start_sel = i - 1;
-                  }
-              }));
-              chip(ui, &mut row, "Delete", change(move |c| {
+              chip(ui, &mut row, "Delete box", change(move |c| {
                   if i < c.bar.groups.len() {
                       c.bar.groups.remove(i);
                   }
               }));
-              let mut row = a.cut_top(34.0);
+              chip(ui, &mut row, "↕ Drag: menu size", Act::None);
+              if let Some(s) = ui.out.spots.last_mut() {
+                  s.drag = Some("start|menu|0".into());
+              }
+              let mut row = a.cut_top(30.0);
               for t in TINTS {
                   let r = row.cut_left(28.0).center(22.0, 22.0);
-                  row.cut_left(6.0);
                   ui.p.fill(r, 11.0, smooth_core::color::rgb(t));
                   ui.spot(r, "Color", 11.0, change(move |c| {
                       if let Some(g) = c.bar.groups.get_mut(i) {
@@ -325,7 +397,23 @@ jobs:
                       }
                   }));
               }
-              ui.text("Click a category's name to select it. Click an app inside to remove it.", a.cut_top(24.0), 12.0, 400, c.faint);
+              let r = row.cut_left(28.0).center(22.0, 22.0);
+              ui.p.fill(r, 11.0, c.track);
+              ui.center("×", r, 13.0, 600, c.text);
+              ui.spot(r, "No background", 11.0, change(move |c| {
+                  if let Some(g) = c.bar.groups.get_mut(i) {
+                      g.tint = 0;
+                  }
+              }));
+              let mut row = a.cut_top(34.0);
+              chip(ui, &mut row, "+ Loose apps", change(|c| {
+                  c.bar.start_sel = c.bar.groups.len();
+                  c.bar.groups.push(Group { name: String::new(), tint: 0, span: 6, tall: 1, apps: Vec::new() });
+              }));
+              let on = if st.cfg.bar.show_recent { "✓ Recent files" } else { "Recent files" };
+              chip(ui, &mut row, on, change(|c| c.bar.show_recent ^= true));
+              let on = if st.cfg.bar.show_all { "✓ All apps" } else { "All apps" };
+              chip(ui, &mut row, on, change(|c| c.bar.show_all ^= true));
           }
 
           fn groups(ui: &mut Ui, mut a: Rect) {
@@ -334,66 +422,136 @@ jobs:
               if edit {
                   tools(ui, &mut a);
               }
-              let unit = a.w / 6.0;
-              for (h, row) in rows(st) {
-                  let band = a.cut_top(h);
-                  a.cut_top(10.0);
-                  let mut x = band.x;
-                  for i in row {
-                      let g = &st.cfg.bar.groups[i];
-                      let span = g.span.clamp(2, 6);
-                      let w = unit * span as f32;
-                      let mut b = rect(x + 4.0, band.y, w - 8.0, h);
-                      x += w;
-                      let strong = if edit && i == chosen(st) { 0.34 } else { 0.16 };
+              let (unit, left, top) = (a.w / 6.0, a.x, a.y);
+              let mut bottom = 0.0f32;
+              for (i, col, y, w, h) in places(st) {
+                  let g = &st.cfg.bar.groups[i];
+                  let whole = rect(left + unit * col as f32 + 4.0, top + y, unit * w as f32 - 8.0, h);
+                  let mut b = whole;
+                  bottom = bottom.max(y + h + 8.0);
+                  let strong = if edit && i == chosen(st) { 0.34 } else { 0.16 };
+                  if g.tint != 0 {
                       ui.p.fill(b, 18.0, smooth_core::color::rgb(g.tint).alpha(strong));
-                      let head = b.cut_top(34.0);
-                      ui.text(&g.name, head.inset(14.0, 0.0), 13.0, 600, c.text);
-                      if edit {
-                          ui.spot(head, &g.name, 12.0, change(move |c| c.bar.start_sel = i));
-                      }
-                      for line in g.apps.chunks(span) {
-                          for (id, r) in line.iter().zip(b.cut_top(TILE).columns(span, 0.0)) {
-                              if edit {
-                                  let gone = id.clone();
-                                  small(ui, r, id, change(move |c| {
-                                      if let Some(g) = c.bar.groups.get_mut(i) {
-                                          g.apps.retain(|a| *a != gone);
-                                      }
-                                  }));
-                              } else {
-                                  tile(ui, r, id);
-                              }
+                  } else if edit {
+                      ui.p.fill(b, 18.0, c.track);
+                  }
+                  let select = move || change(move |c| c.bar.start_sel = i);
+                  if edit {
+                      ui.spot(whole, &g.name, 18.0, select()).drag = Some(format!("start|box|{i}"));
+                  }
+                  let head = b.cut_top(34.0);
+                  ui.text(&g.name, head.inset(14.0, 0.0), 13.0, 600, c.text);
+                  if edit {
+                      ui.spot(head, &g.name, 12.0, select()).drag = Some(format!("start|head|{i}"));
+                  }
+                  let span = w;
+                  for line in g.apps.chunks(span) {
+                      for (id, r) in line.iter().zip(b.cut_top(TILE).columns(span, 0.0)) {
+                          if edit {
+                              small(ui, r, id, select(), format!("start|in|{i}|{id}"));
+                          } else {
+                              tile(ui, r, id);
                           }
+                      }
+                  }
+                  if edit {
+                      let corner = rect(whole.right() - 24.0, whole.bottom() - 24.0, 20.0, 20.0);
+                      ui.p.fill(corner, 10.0, c.track);
+                      ui.center("⇲", corner, 12.0, 600, c.text);
+                      ui.spot(corner, "Drag to resize", 10.0, Act::None).drag = Some(format!("start|size|{i}"));
+                  }
+              }
+              a.cut_top(bottom);
+              if !edit && st.cfg.bar.show_recent {
+                  ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+                  for line in st.recent[..st.recent.len().min(6)].chunks(2) {
+                      for ((name, path), mut r) in line.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
+                          r = r.inset(2.0, 2.0);
+                          ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                          r.cut_left(8.0);
+                          ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+                          r.cut_left(10.0);
+                          ui.text(name, r, 12.5, 400, c.text);
+                      }
+                  }
+              }
+              if !edit && st.cfg.bar.show_all {
+                  ui.text(tr("All apps"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+                  for line in st.apps.chunks(COLS) {
+                      for (app, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                          tile(ui, r, &app.id);
                       }
                   }
               }
               if edit {
                   let i = chosen(st);
-                  ui.text("Add apps to the selected category", a.cut_top(34.0), 13.0, 600, c.dim);
-                  ui.field(a.cut_top(42.0).inset(0.0, 4.0), Field::Clips, "Find an app", None, 13.0);
+                  ui.text("Search at the top, then drag an app into a box, or click to add it", a.cut_top(34.0), 13.0, 600, c.dim);
                   for line in offered(st).chunks(COLS) {
                       for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
                           let new = id.clone();
-                          small(ui, r, id, change(move |c| {
+                          let add = change(move |c| {
                               if let Some(g) = c.bar.groups.get_mut(i) {
                                   g.apps.push(new.clone());
                               }
-                          }));
+                          });
+                          small(ui, r, id, add, format!("start|app|0|{id}"));
                       }
                   }
               }
           }
 
-          /// An app as it looks while editing: a click changes the menu and starts nothing.
-          fn small(ui: &mut Ui, r: Rect, id: &str, act: Act) {
+          /// An app as it looks while editing: it can be clicked or dragged, and starts nothing.
+          fn small(ui: &mut Ui, r: Rect, id: &str, act: Act, key: String) {
               let name = ui.st.app_name(id);
               let q = r.inset(4.0, 3.0);
-              ui.spot(q, &name, 16.0, act);
+              ui.spot(q, &name, 16.0, act).drag = Some(key);
               ui.picture(&IconRef::App(id.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
               ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
           }
           """)
+
+          # mouse dragging in the Start editor
+          sub(I, 'match (slot, drag.clone()) {', """match (slot, drag.clone()) {
+                              (Slot::Pop, Some(key)) if far > APP_DRAG && key.starts_with("start|") => {
+                                  let (place, px, py) = (*place, *px, *py);
+                                  crate::views::start::grabbed(&self.st, &key, px, py);
+                                  self.feel(n, Slot::Pop, place, None);
+                                  self.grab = Grab::App(key, h);
+                              }""")
+          sub(I, 'let Grab::App(id, _) = &self.grab else { return };\n        let id = id.clone();', """let Grab::App(id, _) = &self.grab else { return };
+                  let id = id.clone();
+                  if id.starts_with("start|") {
+                      let s = &self.screens[n];
+                      let (x, y) = s.point(self.last.0 - s.m.x, self.last.1 - s.m.y);
+                      if let Some(f) = crate::views::start::dragged(&id, x, y) {
+                          self.set(|c| f(c));
+                      }
+                      return;
+                  }""")
+          sub(I, 'fn drop_app(&mut self, n: usize, _id: &str) {', """fn drop_app(&mut self, n: usize, _id: &str) {
+                  if _id.starts_with("start|") {
+                      let s = &self.screens[n];
+                      let (x, y) = s.point(self.last.0 - s.m.x, self.last.1 - s.m.y);
+                      let target = s.hit(&self.st, x, y).and_then(|(slot, p)| s.spot(slot, p?).and_then(|(spot, _)| spot.drag.clone()));
+                      if let Some(f) = crate::views::start::dropped(_id, target.as_deref()) {
+                          self.set(|c| f(c));
+                      }
+                      return;
+                  }""")
+          p = 'crates/shell/src/views/mod.rs'
+          s = open(p, encoding='utf-8').read()
+          if '\nmod start;' in s:
+              sub('shell/src/views/mod.rs', '\nmod start;', '\npub mod start;')
+
+          sub(C, 'pub start_sel: usize,', 'pub start_sel: usize,\n    pub show_recent: bool,\n    pub show_all: bool,')
+          sub(C, 'start_sel: 0,', 'start_sel: 0,\n            show_recent: false,\n            show_all: false,')
+          sub(S, '!st.draft(Field::Search).trim().is_empty()\n}', '!st.cfg.bar.start_edit && !st.draft(Field::Search).trim().is_empty()\n}')
+          sub(I, 'let searching = self.panel() == Some(&What::Start) && ', 'let searching = !self.st.cfg.bar.start_edit && self.panel() == Some(&What::Start) && ')
+
+          # the merged bubble also redraws for tray icons, sound, network, power, weather and the clock
+          sub('shell/src/views/mod.rs', 'What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,', 'What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | TRAY | CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,')
+          # choosing an app that is already running brings its window forward
+          sub('shell/src/acts.rs', 'Act::Launch(id) => self.launch(id, false),', 'Act::Launch(id) => self.show(&id),')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
