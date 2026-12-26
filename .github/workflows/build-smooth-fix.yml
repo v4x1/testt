@@ -29,13 +29,28 @@ jobs:
 
           # apps and status share one bubble
           sub('shell/src/views/bar.rs', 'Island::Apps => return apps(f, st, ctx),',
-              'Island::Apps => {\n            apps(f, st, ctx);\n            return island(f, st, ctx, Island::Status);\n        }')
+              'Island::Apps => {\n            apps(f, st, ctx);\n            tray(f, st, ctx);\n            return island(f, st, ctx, Island::Status);\n        }')
           sub('shell/src/layout.rs', 'items.retain(|i| i.kind != Island::Tray || i.w > 0.0);',
               'items.retain(|i| i.kind != Island::Status && (i.kind != Island::Tray || i.w > 0.0));\n    let status = bar::size(st, sh, *ctx, Island::Status).0;')
           sub('shell/src/layout.rs', 'ctx.w - MARGIN * 2.0 - others)', 'ctx.w - MARGIN * 2.0 - others - status)')
           sub('shell/src/overlay.rs', 'if st.cfg.bar.floating_panels {\n        None', 'if st.cfg.bar.floating_panels || matches!(w, What::Quick(_)) {\n        None')
           sub('shell/src/app.rs', 'What::Weather | What::Quick(_) => Island::Status,', 'What::Weather | What::Quick(_) => Island::Apps,')
           sub('shell/src/input.rs', 'What::Island(Island::Pill | Island::Status)', 'What::Island(Island::Pill | Island::Apps)')
+
+
+          # pinned tray icons live in the same bubble
+          sub('shell/src/layout.rs', 'i.kind != Island::Status && (i.kind != Island::Tray || i.w > 0.0)', 'i.kind != Island::Status && i.kind != Island::Tray')
+          sub('shell/src/layout.rs', 'let status = bar::size(st, sh, *ctx, Island::Status).0;',
+              'let status = bar::size(st, sh, *ctx, Island::Status).0 + bar::size(st, sh, *ctx, Island::Tray).0;')
+
+          # Left or Center, chosen in settings
+          sub('core/src/config.rs', 'pub floating_panels: bool,', 'pub floating_panels: bool,\n    pub align_left: bool,')
+          sub('core/src/config.rs', 'floating_panels: false,', 'floating_panels: false,\n            align_left: true,')
+          sub('shell/src/layout.rs', 'let mut placed = row(&items, ctx.w, GAP);',
+              'if st.cfg.bar.align_left {\n        items.sort_by_key(|i| i.kind != Island::Apps);\n    }\n    let mut placed = row(&items, ctx.w, GAP);\n    if st.cfg.bar.align_left {\n        let dx = placed.first().map_or(0.0, |p| p.x - MARGIN);\n        for p in &mut placed {\n            p.x -= dx;\n        }\n    }')
+          sub('shell/src/overlay.rs', "st.cfg.bar.floating_panels || matches!", "st.cfg.bar.floating_panels || st.cfg.bar.align_left || matches!")
+          sub('shell/src/views/settings.rs', 'l.toggle(tr("Floating panels")',
+              'l.pick(\n                tr("Bar alignment"),\n                tr("Where the bubbles on the bar gather"),\n                picks!(cfg.bar.align_left, bar.align_left; tr("Center") => false, tr("Left") => true),\n            );\n            l.toggle(tr("Floating panels")')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
