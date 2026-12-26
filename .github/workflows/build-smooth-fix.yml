@@ -134,6 +134,31 @@ jobs:
 
           # the middle bubble can be dragged too, with free placement on
           sub(I, '*i != Island::Pill && self.shown.panel.is_none()', '(*i != Island::Pill || self.st.cfg.bar.free) && self.shown.panel.is_none()')
+
+          # a left click on the empty part of the bar's strip shows the desktop (again: brings windows back)
+          sub('shell/src/overlay.rs', 'if v != self.region {', '''if self.side == Side::Here && !self.kept_off {
+                      let tall = (layout::STRIP * k).round() as i32;
+                      let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - tall } else { 0 };
+                      v.push((0, y, self.m.w, y + tall, 0));
+                  }
+                  if v != self.region {''')
+          sub(I, 'let Some((slot, place)) = hit else { return };\n        let Some((spot, r))', '''let Some((slot, place)) = hit else {
+                      let s = &self.screens[n];
+                      let in_strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                          y >= s.m.h as f32 / s.scale - crate::layout::STRIP
+                      } else {
+                          y <= crate::layout::STRIP
+                      };
+                      if in_strip && button == Button::Left {
+                          if self.shown.panel.is_some() {
+                              self.close(true);
+                          } else {
+                              util::run("explorer.exe", "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}", false);
+                          }
+                      }
+                      return;
+                  };
+                  let Some((spot, r))''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
