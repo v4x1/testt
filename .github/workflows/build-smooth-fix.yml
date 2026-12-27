@@ -1758,6 +1758,175 @@ jobs:
                       }
                   }
                   let renaming = self.st.cfg.bar.start_rename;''')
+
+          # colour and size lists, drop-down buttons, a smoother pop-up, and icons on the search page
+          sub('shell/src/state.rs', '    StartBox(usize),\n', '    StartBox(usize),\n    StartColors(usize),\n    StartSize(usize),\n    StartAdd,\n    StartShow,\n')
+          def cut(path, a, b, new):
+              p = 'crates/' + path
+              t = open(p, encoding='utf-8').read()
+              i = t.index(a)
+              j = t.index(b, i)
+              open(p, 'w', encoding='utf-8', newline='\n').write(t[:i] + new + t[j:])
+          M = 'shell/src/views/menu.rs'
+          cut(M, '        Menu::StartBox(at) => {', '        Menu::Bar => vec![', '''        Menu::StartBox(at) => {
+                      let at = *at;
+                      let group = st.cfg.bar.groups.get(at);
+                      let boxed = group.is_some_and(|b| b.tint != 0);
+                      let rename = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| (c.bar.start_edit, c.bar.start_rename) = (true, at + 1)));
+                      let delete = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                          if at < c.bar.groups.len() {
+                              c.bar.groups.remove(at);
+                              c.bar.start_rename = 0;
+                          }
+                      }));
+                      let mut v = vec![i(g::SETTINGS, "Rename", rename)];
+                      if let Some(b) = group.filter(|_| boxed) {
+                          v.push(i('\\u{E790}', "Colour  \\u{203a}", Act::Open(What::Menu(Menu::StartColors(at)))));
+                          v.push(i('\\u{E740}', &format!("Size: {} \\u{00d7} {}  \\u{203a}", b.span.clamp(2, 4), b.tall.clamp(2, 4)), Act::Open(What::Menu(Menu::StartSize(at)))));
+                      }
+                      v.push(None);
+                      v.push(i(g::CLOSE, "Delete", delete));
+                      v
+                  }
+                  Menu::StartColors(at) => {
+                      let at = *at;
+                      [("3b82f6", "Blue"), ("34c759", "Green"), ("ff453a", "Red"), ("af52de", "Purple"), ("ff9f0a", "Orange"), ("ff5fa2", "Pink"), ("14b8a6", "Teal"), ("8e8e93", "Gray")]
+                          .into_iter()
+                          .map(|(hex, name)| {
+                              let tint = u32::from_str_radix(hex, 16).unwrap_or(0);
+                              let set = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                                  if let Some(b) = c.bar.groups.get_mut(at) {
+                                      b.tint = tint;
+                                  }
+                              }));
+                              i(' ', &format!("\\u{1}{hex}{name}"), set)
+                          })
+                          .collect()
+                  }
+                  Menu::StartSize(at) => {
+                      let at = *at;
+                      let now = st.cfg.bar.groups.get(at).map(|b| (b.span.clamp(2, 4), b.tall.clamp(2, 4)));
+                      [(2usize, 2usize), (3, 2), (3, 3), (4, 4)]
+                          .into_iter()
+                          .map(|(wide, tall)| {
+                              let set = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                                  if let Some(b) = c.bar.groups.get_mut(at) {
+                                      (b.span, b.tall) = (wide, tall);
+                                  }
+                              }));
+                              i(if now == Some((wide, tall)) { g::CHECK } else { ' ' }, &format!("{wide} \\u{00d7} {tall}"), set)
+                          })
+                          .collect()
+                  }
+                  Menu::StartAdd => {
+                      let add = |loose: bool| {
+                          Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                              let colours = [0x3b82f6, 0x34c759, 0xff453a, 0xaf52de, 0xff9f0a, 0xff5fa2, 0x14b8a6, 0x8e8e93];
+                              let group = if loose {
+                                  smooth_core::config::Group { name: "Apps".into(), tint: 0, span: 6, tall: 9, apps: Vec::new() }
+                              } else {
+                                  smooth_core::config::Group { name: "New box".into(), tint: colours[c.bar.groups.len() % 8], span: 2, tall: 2, apps: Vec::new() }
+                              };
+                              c.bar.start_sel = c.bar.groups.len();
+                              c.bar.groups.push(group);
+                          }))
+                      };
+                      vec![i('\\u{E71D}', "Box", add(false)), i('\\u{E8FD}', "Loose apps", add(true))]
+                  }
+                  Menu::StartShow => {
+                      let tick = |on: bool| if on { g::CHECK } else { ' ' };
+                      let recent = Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.bar.show_recent ^= true));
+                      let all = Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.bar.show_all ^= true));
+                      vec![i(tick(st.cfg.bar.show_recent), "Recent files", recent), i(tick(st.cfg.bar.show_all), "All apps", all)]
+                  }
+          ''')
+          sub(M, '        ui.spot(r, &i.label, 11.0, i.act);\n', '''        if let Some(rest) = i.label.strip_prefix('\\u{1}') {
+                      let (hex, name) = rest.split_at(6);
+                      ui.spot(r, name, 11.0, i.act);
+                      let mut q = r.inset(11.0, 0.0);
+                      let dot = q.cut_left(16.0);
+                      ui.p.circle(dot.cx(), dot.cy(), 8.0, smooth_core::color::rgb(u32::from_str_radix(hex, 16).unwrap_or(0)));
+                      q.cut_left(12.0);
+                      ui.text(name, q, 13.0, 400, c.text);
+                      continue;
+                  }
+                  ui.spot(r, &i.label, 11.0, i.act);
+          ''')
+          # toolbar: two drop-down buttons and a clearer resize button
+          cut(S, 'fn tools(ui: &mut Ui', 'fn menu(ui: &mut Ui', '''fn tools(ui: &mut Ui, a: &mut Rect) {
+              let c = ui.c;
+              let mut row = a.cut_top(44.0);
+              for (glyph, label, list) in [('\\u{E710}', "Add", Menu::StartAdd), ('\\u{E890}', "View", Menu::StartShow)] {
+                  let r = row.cut_left(104.0).inset(0.0, 5.0);
+                  row.cut_left(8.0);
+                  ui.p.fill(r, 10.0, c.track);
+                  ui.p.icon(glyph, rect(r.x + 12.0, r.cy() - 8.0, 16.0, 16.0), 14.0, c.text);
+                  ui.center(label, r, 13.0, 600, c.text);
+                  ui.p.icon('\\u{E70D}', rect(r.right() - 24.0, r.cy() - 6.0, 12.0, 12.0), 9.0, c.dim);
+                  ui.spot(r, label, 10.0, Act::Open(What::Menu(list)));
+              }
+              let size = row.cut_right(38.0).center(36.0, 34.0);
+              ui.p.fill(size, 10.0, c.track);
+              ui.p.icon('\\u{E740}', size.center(22.0, 22.0), 19.0, c.text);
+              ui.spot(size, "Drag to resize the menu", 10.0, Act::None);
+              grip(ui, "start|menu|0");
+          }
+
+          ''')
+          # the corner handle is back
+          sub(S, '        let seen = (whole.h / cell + 0.5) as usize;\n', '''        if edit && !loose(g) {
+                      let corner = rect(whole.right() - 22.0, whole.bottom() - 22.0, 20.0, 20.0);
+                      ui.p.fill(corner, 10.0, c.track);
+                      ui.center("\\u{21f2}", corner, 12.0, 600, c.text);
+                      ui.spot(corner, "Drag to resize", 10.0, Act::None);
+                      grip(ui, &format!("start|size|{i}"));
+                  }
+                  let seen = (whole.h / cell + 0.5) as usize;
+          ''')
+          # pop-up: same picture size as in the boxes (no reloading), fixed text size, names once it has landed
+          sub(S, 'let size = 44.0 * k;', 'let size = 40.0;')
+          sub(S, '16.0 * k.max(0.7), 600, c.text.alpha(p));', '16.0, 600, c.text.alpha(p));')
+          sub(S, 'ui.center(&name, rect(r.x + 4.0, r.y + 70.0 * k, r.w - 8.0, 22.0 * k), 12.0 * k.max(0.6), 400, c.text.alpha(p));', 'if p > 0.75 {\n            ui.center(&name, rect(r.x + 4.0, r.y + 70.0 * k, r.w - 8.0, 22.0), 12.0, 400, c.text.alpha((p - 0.75) * 4.0));\n        }')
+          sub(A, 'self.later(Tick::Glide, 15);', 'self.later(Tick::Glide, 1);')
+          sub(A, 'Tick::Glide => self.dirty |= topic::ALL,', 'Tick::Glide => self.dirty |= if self.panel() == Some(&What::Start) { topic::VIEW } else { topic::ALL },')
+          # search page: icons for the shortcuts, more of them, and no edit pencil
+          cut(S, '    ui.text("Quick access"', '\n}\n', '''    ui.text("Quick access", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let links = [
+                  ('\\u{E8B7}', "Files", "explorer.exe"), ('\\u{E896}', "Downloads", "shell:Downloads"), ('\\u{E722}', "Snip", "ms-screenclip:"),
+                  ('\\u{E8EF}', "Calculator", "calc.exe"), ('\\u{E70B}', "Notepad", "notepad.exe"), ('\\u{E9D9}', "Tasks", "taskmgr.exe"),
+                  ('\\u{E713}', "Settings", "ms-settings:"), ('\\u{E701}', "Network", "ms-settings:network"), ('\\u{E702}', "Bluetooth", "ms-settings:bluetooth"),
+                  ('\\u{E767}', "Sound", "ms-settings:sound"), ('\\u{E7F4}', "Display", "ms-settings:display"), ('\\u{E74D}', "Recycle Bin", "shell:RecycleBinFolder"),
+              ];
+              for line in links.chunks(6) {
+                  for ((glyph, label, target), r) in line.iter().zip(a.cut_top(70.0).columns(6, 8.0)) {
+                      let q = r.inset(0.0, 4.0);
+                      ui.p.fill(q, 12.0, c.track);
+                      ui.p.icon(*glyph, rect(q.cx() - 12.0, q.y + 8.0, 24.0, 24.0), 20.0, c.accent);
+                      ui.center(label, rect(q.x, q.bottom() - 24.0, q.w, 18.0), 11.0, 400, c.text);
+                      ui.spot(q, label, 12.0, Act::Url((*target).into()));
+                  }
+              }''')
+          sub(S, 'let b = foot.cut_right(40.0);\n    let label = if st.cfg.bar.start_edit', 'let b = if st.cfg.bar.search_mode { rect(0.0, 0.0, 0.0, 0.0) } else { foot.cut_right(40.0) };\n    let label = if st.cfg.bar.start_edit')
+          sub(S, 'ui.icon_button(b.center(36.0, 36.0), glyph, label, toggle).tip = Some(label.into());', 'if !st.cfg.bar.search_mode {\n        ui.icon_button(b.center(36.0, 36.0), glyph, label, toggle).tip = Some(label.into());\n    }')
+          sub(S, 'st.cfg.bar.search_mode { 420.0 }', 'st.cfg.bar.search_mode { 490.0 }')
+          sub(S, 'return (640.0, 540.0f32.min(ctx.h - 24.0));', 'return (640.0, 620.0f32.min(ctx.h - 24.0));')
+
+          # holding something dragged over the desktop spot shows the desktop
+          sub(I, 'if let Some(id) = spring(over) {', '''let over = over.or_else(|| {
+                              let s = &self.screens[n];
+                              let in_strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                                  y >= s.m.h as f32 / s.scale - crate::layout::STRIP
+                              } else {
+                                  y <= crate::layout::STRIP
+                              };
+                              // Full bar: the far corner. Bubbles: any empty place beside them.
+                              let there = if self.st.cfg.bar.full { x >= s.m.w as f32 / s.scale - 22.0 } else { s.hit(&self.st, x, y).is_none() };
+                              (in_strip && there).then(|| "\\u{1}desktop".to_string())
+                          });
+                          if let Some(id) = spring(over) {
+                              if id == "\\u{1}desktop" && self.st.wins.iter().any(|w| !w.minimized) {
+                                  self.show_desktop();
+                              }''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
