@@ -1619,7 +1619,7 @@ jobs:
           # square boxes: a row is as tall as a column is wide, with the name above
           old = 'let h = 34.0 + rows_of(g) as f32 * TILE + 8.0;'
           assert t.count(old) == 1
-          t = t.replace(old, 'let h = 28.0 + if loose(g) { rows_of(g) as f32 * TILE + 8.0 } else { rows_of(g) as f32 * unit(st) - 8.0 };')
+          t = t.replace(old, 'let h = if loose(g) { 28.0 + rows_of(g) as f32 * TILE + 8.0 } else { rows_of(g) as f32 * unit(st) - 8.0 };')
           old = 'pub fn reset() {'
           assert t.count(old) == 1
           t = t.replace(old, 'pub fn reset() {\n    POP.set((0, None, false));')
@@ -1951,6 +1951,79 @@ jobs:
                               self.set(move |c| (c.bar.search_mode, c.bar.start_edit, c.bar.start_open) = (to, false, 0));
                               self.dirty |= crate::views::topic::ALL;
                           } else if self.is_open(&w, at.monitor) && !self.soft {""")
+
+          # icons and names keep apart in the slightly shorter cells
+          p = 'crates/' + S
+          t = open(p, encoding='utf-8').read()
+          t = t.replace('rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0)', 'rect(q.cx() - 20.0, q.y + (q.h - 68.0).clamp(4.0, 24.0) / 2.0, 40.0, 40.0)')
+          t = t.replace('q.bottom() - 28.0, q.w - 10.0, 20.0)', 'q.bottom() - 24.0, q.w - 10.0, 20.0)')
+          # search page: one "Recent", what was copied lately, and both rows of shortcuts in view
+          t = t[:t.index('/// What the search button shows')] + """/// What the search button shows before anything is typed.
+          fn search_home(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              ui.text(tr("Recent"), a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let row = a.cut_top(TILE);
+              let used: Vec<&String> = st.cfg.bar.recent_apps.iter().filter(|id| st.apps.iter().any(|p| p.id == **id)).take(COLS).collect();
+              if used.is_empty() {
+                  ui.center("Apps you use will appear here", row, 12.0, 400, c.faint);
+              }
+              for (id, r) in used.into_iter().zip(row.columns(COLS, 0.0)) {
+                  tile(ui, r, id);
+              }
+              for line in st.recent[..st.recent.len().min(4)].chunks(2) {
+                  for ((name, path), mut r) in line.iter().zip(a.cut_top(44.0).columns(2, 8.0)) {
+                      r = r.inset(0.0, 2.0);
+                      ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                      r.cut_left(10.0);
+                      ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+                      r.cut_left(10.0);
+                      ui.text(name, r, 12.5, 400, c.text);
+                  }
+              }
+              ui.text("Copied lately: click to copy again", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let mut copied: Vec<_> = st.stash.items.iter().collect();
+              copied.sort_by_key(|i| std::cmp::Reverse(i.at));
+              let row = a.cut_top(44.0);
+              if copied.is_empty() {
+                  ui.center("What you copy will appear here", row, 12.0, 400, c.faint);
+              }
+              for (item, r) in copied.into_iter().take(3).zip(row.columns(3, 8.0)) {
+                  ui.p.fill(r, 12.0, c.track);
+                  let mut q = r.inset(10.0, 0.0);
+                  ui.p.icon('\\u{E8C8}', q.cut_left(18.0), 14.0, c.accent);
+                  q.cut_left(8.0);
+                  let what = item.line();
+                  ui.text(&what, q, 12.0, 400, c.text);
+                  ui.spot(r, &what, 12.0, Act::StashCopy(item.id));
+              }
+              ui.text("Quick access", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let links = [
+                  ('\\u{E8B7}', "Files", "explorer.exe"), ('\\u{E896}', "Downloads", "shell:Downloads"), ('\\u{E722}', "Snip", "ms-screenclip:"),
+                  ('\\u{E8EF}', "Calculator", "calc.exe"), ('\\u{E70B}', "Notepad", "notepad.exe"), ('\\u{E9D9}', "Tasks", "taskmgr.exe"),
+                  ('\\u{E713}', "Settings", "ms-settings:"), ('\\u{E701}', "Network", "ms-settings:network"), ('\\u{E702}', "Bluetooth", "ms-settings:bluetooth"),
+                  ('\\u{E767}', "Sound", "ms-settings:sound"), ('\\u{E7F4}', "Display", "ms-settings:display"), ('\\u{E74D}', "Recycle Bin", "shell:RecycleBinFolder"),
+              ];
+              for line in links.chunks(6) {
+                  for ((glyph, label, target), r) in line.iter().zip(a.cut_top(70.0).columns(6, 8.0)) {
+                      let q = r.inset(0.0, 4.0);
+                      ui.p.fill(q, 12.0, c.track);
+                      ui.p.icon(*glyph, rect(q.cx() - 12.0, q.y + 8.0, 24.0, 24.0), 20.0, c.accent);
+                      ui.center(label, rect(q.x, q.bottom() - 24.0, q.w, 18.0), 11.0, 400, c.text);
+                      ui.spot(q, label, 12.0, Act::Url((*target).into()));
+                  }
+              }
+          }
+          """
+          for old, new in (('st.cfg.bar.search_mode { 490.0 }', 'st.cfg.bar.search_mode { 476.0 }'), ('return (640.0, 620.0f32.min(ctx.h - 24.0));', 'return (640.0, 660.0f32.min(ctx.h - 24.0));')):
+              assert t.count(old) == 1, old
+              t = t.replace(old, new)
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+
+          # the search page never scrolls: it is exactly as tall as its room, and leaves parts out on a small screen
+          sub(S, 'st.cfg.bar.search_mode { 476.0 }', 'st.cfg.bar.search_mode { a.h }')
+          sub(S, 'for line in st.recent[..st.recent.len().min(4)].chunks(2) {', 'let files = if a.h + 126.0 >= 466.0 { st.recent.len().min(4) } else { 0 };\n    for line in st.recent[..files].chunks(2) {')
+          sub(S, '    ui.text("Copied lately: click to copy again"', '    // Quick access takes 174; what was copied is shown only if it fits above that.\n    if a.h >= 252.0 {\n    ui.text("Copied lately: click to copy again"')
+          sub(S, 'ui.spot(r, &what, 12.0, Act::StashCopy(item.id));\n    }\n', 'ui.spot(r, &what, 12.0, Act::StashCopy(item.id));\n    }\n    }\n')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
