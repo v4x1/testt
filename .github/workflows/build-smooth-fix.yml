@@ -1366,6 +1366,398 @@ jobs:
                       return;
                   }
                   let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill)));''')
+
+          # Start editor redesigned: square boxes with names above, right-click for settings, animated pop-up
+          sub(C, 'pub start_scroll: usize,', 'pub start_scroll: usize,\n    pub start_rename: usize,')
+          sub(C, 'start_scroll: 0,', 'start_scroll: 0,\n            start_rename: 0,')
+          sub('shell/src/state.rs', '    StartApp(String),\n', '    StartApp(String),\n    StartBox(usize),\n')
+          p = 'crates/' + S
+          t = open(p, encoding='utf-8').read()
+          a = t.index('fn tools(ui: &mut Ui')
+          b = t.index('/// An app as it looks while editing')
+          t = t[:a] + '''fn unit(st: &State) -> f32 {
+              (st.cfg.bar.start_w.clamp(560.0, 1000.0) - PAD * 2.0 + 8.0) / 6.0
+          }
+
+          fn tools(ui: &mut Ui, a: &mut Rect) {
+              let c = ui.c;
+              let mut row = a.cut_top(40.0);
+              chip(ui, &mut row, "+ Box", change(|c| {
+                  c.bar.start_sel = c.bar.groups.len();
+                  let tint = TINTS[c.bar.groups.len() % TINTS.len()];
+                  c.bar.groups.push(Group { name: "New box".into(), tint, span: 2, tall: 2, apps: Vec::new() });
+              }));
+              grip(ui, "start|new|0");
+              chip(ui, &mut row, "+ Loose apps", change(|c| {
+                  c.bar.start_sel = c.bar.groups.len();
+                  c.bar.groups.push(Group { name: "Apps".into(), tint: 0, span: 6, tall: 9, apps: Vec::new() });
+              }));
+              grip(ui, "start|new|1");
+              let st = ui.st;
+              let on = if st.cfg.bar.show_recent { "☑ Recent files" } else { "☐ Recent files" };
+              chip(ui, &mut row, on, change(|c| c.bar.show_recent ^= true));
+              let on = if st.cfg.bar.show_all { "☑ All apps" } else { "☐ All apps" };
+              chip(ui, &mut row, on, change(|c| c.bar.show_all ^= true));
+              let size = row.cut_right(34.0).center(30.0, 30.0);
+              ui.p.fill(size, 9.0, c.track);
+              ui.center("⤢", size, 17.0, 600, c.text);
+              ui.spot(size, "Drag to resize the menu", 9.0, Act::None);
+              grip(ui, "start|menu|0");
+          }
+
+          fn menu(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              let edit = st.cfg.bar.start_edit;
+              if edit {
+                  tools(ui, &mut a);
+              }
+              let (step, left, top) = (unit(st), a.x, a.y);
+              let mut bottom = 0.0f32;
+              for (i, col, y, w, h) in places(st) {
+                  let g = &st.cfg.bar.groups[i];
+                  let [bx, by, bw, bh] = glide(i, [step * col as f32, y, step * w as f32 - 8.0, h], [step * col as f32, y, step * w as f32 - 8.0, h]);
+                  bottom = bottom.max(by + bh + 8.0);
+                  let mut b = rect(left + bx, top + by, bw, bh);
+                  let head = b.cut_top(28.0);
+                  let whole = b;
+                  let context = Act::Open(What::Menu(Menu::StartBox(i)));
+                  let open = move || change(move |c| (c.bar.start_open, c.bar.start_scroll, c.bar.start_rename) = (i + 1, 0, 0));
+                  let select = move || change(move |c| (c.bar.start_sel, c.bar.start_rename) = (i, 0));
+                  if !loose(g) {
+                      let strong = if edit && i == chosen(st) { 0.30 } else { 0.16 };
+                      ui.p.fill(whole, 18.0, smooth_core::color::rgb(g.tint).alpha(strong));
+                  }
+                  if edit {
+                      let spot = ui.spot(whole, &g.name, 18.0, select());
+                      spot.alt = context.clone();
+                      grip(ui, &format!("start|box|{i}"));
+                  }
+                  let title = if g.name.is_empty() { "Apps" } else { g.name.as_str() };
+                  if edit && st.cfg.bar.start_rename == i + 1 {
+                      ui.field(head.inset(2.0, 0.0), Field::Filter, title, None, 13.0);
+                  } else {
+                      let mut line = head.inset(10.0, 0.0);
+                      let label = line.cut_left((ui.p.measure(title, 13.0, 600) + 30.0).min(line.w));
+                      ui.text(title, label, 13.0, 600, c.text);
+                      let act = if edit {
+                          change(move |c| c.bar.start_rename = i + 1)
+                      } else if loose(g) {
+                          change(move |c| {
+                              if let Some(g) = c.bar.groups.get_mut(i) {
+                                  g.tall = if g.tall == 9 { 0 } else { 9 };
+                              }
+                          })
+                      } else {
+                          open()
+                      };
+                      let tip = if edit { "Click to rename, drag to move" } else { title };
+                      ui.spot(label, tip, 8.0, act).alt = context;
+                      if edit {
+                          grip(ui, &format!("start|head|{i}"));
+                      }
+                      if loose(g) {
+                          let arrow = if g.tall == 9 { '\\u{E70E}' } else { '\\u{E70D}' };
+                          ui.p.icon(arrow, rect(label.right() - 24.0, label.y + 6.0, 16.0, 16.0), 10.0, c.dim);
+                      }
+                  }
+                  let cols = cols_of(g);
+                  let rows = if loose(g) { rows_of(g) } else { rows_of(g).max(1) };
+                  let cell = if loose(g) { TILE } else { whole.h / rows.max(1) as f32 };
+                  let room = cols * rows;
+                  let over = !loose(g) && g.apps.len() > room;
+                  let shown = if over { room - 1 } else { g.apps.len().min(room) };
+                  if g.apps.is_empty() && rows > 0 {
+                      ui.center(if edit { "Drag apps here" } else { "Nothing here yet" }, whole, 12.0, 400, c.faint);
+                  }
+                  let seen = (whole.h / cell + 0.5) as usize;
+                  for at in 0..(shown + usize::from(over)).min(seen * cols) {
+                      let wide = whole.w / cols as f32;
+                      let r = rect(whole.x + (at % cols) as f32 * wide, whole.y + (at / cols) as f32 * cell, wide, cell);
+                      if at == shown {
+                          let q = r.inset(14.0, 14.0);
+                          ui.p.fill(q, 16.0, c.track);
+                          ui.center(&format!("+{}", g.apps.len() - shown), q, 16.0, 600, c.text);
+                          ui.spot(q, "Show all", 16.0, open());
+                      } else if edit {
+                          let id = &g.apps[at];
+                          small(ui, r, id, select(), format!("start|in|{i}|{id}"));
+                      } else {
+                          tile(ui, r, &g.apps[at]);
+                      }
+                  }
+              }
+              a.cut_top(bottom);
+              if !edit && st.cfg.bar.show_recent {
+                  ui.text(tr("Recent"), a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+                  for line in st.recent[..st.recent.len().min(6)].chunks(2) {
+                      for ((name, path), mut r) in line.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
+                          r = r.inset(2.0, 2.0);
+                          ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                          r.cut_left(8.0);
+                          ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+                          r.cut_left(10.0);
+                          ui.text(name, r, 12.5, 400, c.text);
+                      }
+                  }
+              }
+              if !edit && st.cfg.bar.show_all {
+                  ui.text(tr("All apps"), a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+                  for line in everyday(st).chunks(COLS) {
+                      for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                          tile(ui, r, id);
+                      }
+                  }
+              }
+              if !edit {
+                  return;
+              }
+              let i = chosen(st);
+              ui.text("Search at the top, then drag an app into a box", a.cut_top(34.0), 13.0, 600, c.dim);
+              for line in offered(st).chunks(COLS) {
+                  for (id, r) in line.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                      let new = id.clone();
+                      let add = change(move |c| {
+                          if let Some(g) = c.bar.groups.get_mut(i) {
+                              g.apps.push(new.clone());
+                          }
+                      });
+                      small(ui, r, id, add, format!("start|app|0|{id}"));
+                  }
+              }
+              ghost(ui);
+          }
+
+          thread_local!(static ROWS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+          /// The box popped up, since when, and whether it is on its way out.
+          type Pop = (usize, Option<std::time::Instant>, bool);
+          thread_local!(static POP: std::cell::Cell<Pop> = const { std::cell::Cell::new((0, None, false)) });
+
+          /// The first row shown after the wheel has turned by `rows`.
+          pub fn scrolled(now: usize, rows: i32) -> usize {
+              (now as i32 + rows).clamp(0, ROWS_LEFT.get() as i32) as usize
+          }
+
+          fn groups(ui: &mut Ui, a: Rect) {
+              menu(ui, a);
+              let want = ui.st.cfg.bar.start_open;
+              let (mut shown, mut since, mut closing) = POP.get();
+              let now = std::time::Instant::now();
+              if want > 0 && (shown != want || closing) {
+                  (shown, since, closing) = (want, Some(now), false);
+              } else if want == 0 && shown > 0 && !closing {
+                  (since, closing) = (Some(now), true);
+              }
+              let t = since.map_or(1.0, |s| (now.duration_since(s).as_secs_f32() / 0.28).min(1.0));
+              if closing && t >= 1.0 {
+                  shown = 0;
+              }
+              POP.set((shown, since, closing));
+              if shown > 0 {
+                  // Quick at first, settling gently; closing runs the same way back.
+                  let eased = 1.0 - (1.0 - t).powi(3);
+                  folder(ui, a, shown, if closing { 1.0 - eased } else { eased });
+                  if t < 1.0 {
+                      MOVING.set(true);
+                  }
+              }
+          }
+
+          fn folder(ui: &mut Ui, a: Rect, open: usize, p: f32) {
+              const ACROSS: usize = 4;
+              const CELL: f32 = 104.0;
+              let (st, c) = (ui.st, ui.c);
+              let edit = st.cfg.bar.start_edit;
+              let Some(group) = st.cfg.bar.groups.get(open - 1) else { return };
+              let ids = &group.apps;
+              let view = (st.cfg.bar.start_h - 146.0).max(200.0);
+              let total = ids.len().div_ceil(ACROSS).max(1);
+              let seen = total.min(4).min(((view - 66.0) / CELL).max(1.0) as usize);
+              ROWS_LEFT.set(total - seen);
+              let first = st.cfg.bar.start_scroll.min(total - seen);
+              let (w, h) = (ACROSS as f32 * CELL + 28.0, 52.0 + seen as f32 * CELL + 12.0);
+              let from = SHOWN.with(|m| m.borrow().get(&(open - 1)).copied()).unwrap_or([a.w / 3.0, view / 3.0, a.w / 3.0, 80.0]);
+              let mix = |from: f32, to: f32| from + (to - from) * p;
+              let card = rect(a.x + mix(from[0], (a.w - w) / 2.0), a.y + mix(from[1], ((view - h) / 2.0).max(0.0)), mix(from[2], w), mix(from[3], h));
+              let k = card.w / w;
+              let behind = rect(a.x, a.y, a.w, view);
+              ui.p.fill(behind, 18.0, smooth_core::color::rgb(0).alpha(0.55 * p));
+              ui.spot(behind, "Close", 18.0, change(|c| c.bar.start_open = 0)).glow = None;
+              ui.p.fill(card, 24.0, c.solid.alpha(0.4 + 0.6 * p));
+              if group.tint != 0 {
+                  ui.p.fill(card, 24.0, smooth_core::color::rgb(group.tint).alpha(0.18 * p));
+              }
+              ui.spot(card, "Box", 24.0, Act::None).glow = None;
+              ui.text(&group.name, rect(card.x + 20.0, card.y + 10.0 * k, card.w - 40.0, 30.0), 16.0 * k.max(0.7), 600, c.text.alpha(p));
+              for (at, id) in ids.iter().skip(first * ACROSS).take(seen * ACROSS).enumerate() {
+                  let cell = CELL * k;
+                  let r = rect(card.x + 14.0 * k + (at % ACROSS) as f32 * cell, card.y + 52.0 * k + (at / ACROSS) as f32 * cell, cell, cell);
+                  let act = if edit {
+                      let gone = id.clone();
+                      change(move |c| {
+                          if let Some(g) = c.bar.groups.get_mut(open - 1) {
+                              g.apps.retain(|a| *a != gone);
+                          }
+                      })
+                  } else {
+                      Act::Launch(id.clone())
+                  };
+                  let name = st.app_name(id);
+                  ui.spot(r.inset(4.0, 4.0), &name, 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
+                  let size = 44.0 * k;
+                  ui.picture(&IconRef::App(id.clone()), rect(r.cx() - size / 2.0, r.y + 18.0 * k, size, size));
+                  ui.center(&name, rect(r.x + 4.0, r.y + 70.0 * k, r.w - 8.0, 22.0 * k), 12.0 * k.max(0.6), 400, c.text.alpha(p));
+              }
+              if total > seen {
+                  let track = rect(card.right() - 9.0, card.y + 56.0, 4.0, (card.h - 70.0).max(0.0));
+                  ui.p.fill(track, 2.0, c.track);
+                  let thumb = track.h * seen as f32 / total as f32;
+                  ui.p.fill(rect(track.x, track.y + (track.h - thumb) * first as f32 / (total - seen) as f32, 4.0, thumb), 2.0, c.dim);
+              }
+          }
+
+          ''' + t[b:]
+          # square boxes: a row is as tall as a column is wide, with the name above
+          old = 'let h = 34.0 + rows_of(g) as f32 * TILE + 8.0;'
+          assert t.count(old) == 1
+          t = t.replace(old, 'let h = 28.0 + if loose(g) { rows_of(g) as f32 * TILE + 8.0 } else { rows_of(g) as f32 * unit(st) - 8.0 };')
+          old = 'pub fn reset() {'
+          assert t.count(old) == 1
+          t = t.replace(old, 'pub fn reset() {\n    POP.set((0, None, false));')
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          # a box's settings live in its right-click menu
+          sub('shell/src/views/menu.rs', '        Menu::Bar => vec![', '''        Menu::StartBox(at) => {
+                      let at = *at;
+                      let edit = |f: fn(&mut smooth_core::config::Config, usize)| Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| f(c, at)));
+                      let mut v = vec![
+                          i(g::SETTINGS, "Rename", edit(|c, at| (c.bar.start_edit, c.bar.start_rename) = (true, at + 1))),
+                          i(g::CLOSE, "Delete", edit(|c, at| {
+                              if at < c.bar.groups.len() {
+                                  c.bar.groups.remove(at);
+                                  c.bar.start_rename = 0;
+                              }
+                          })),
+                          None,
+                      ];
+                      if st.cfg.bar.groups.get(at).is_some_and(|b| b.tint != 0) {
+                          for (name, tint) in [("Blue", 0x3b82f6), ("Green", 0x34c759), ("Red", 0xff453a), ("Purple", 0xaf52de), ("Orange", 0xff9f0a), ("Pink", 0xff5fa2), ("Teal", 0x14b8a6), ("Gray", 0x8e8e93)] {
+                              let set = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                                  if let Some(b) = c.bar.groups.get_mut(at) {
+                                      b.tint = tint;
+                                  }
+                              }));
+                              v.push(i(g::ADD, name, set));
+                          }
+                      }
+                      v
+                  }
+                  Menu::Bar => vec![''')
+          # typing while a box is being renamed goes into its name, and is saved as it is typed
+          sub(I, 'What::Start => Some(Field::Search),', 'What::Start if self.st.cfg.bar.start_rename > 0 => Some(Field::Filter),\n            What::Start => Some(Field::Search),')
+          sub(A, 'if crate::views::start::moving() {', '''let renaming = self.st.cfg.bar.start_rename;
+                  if renaming > 0 {
+                      thread_local!(static LAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+                      if LAST.replace(renaming) != renaming {
+                          self.st.drafts.insert(Field::Filter, TextBox::default());
+                          self.dirty |= topic::ALL;
+                      }
+                      let text = self.st.draft(Field::Filter).trim().to_string();
+                      if !text.is_empty() && self.st.cfg.bar.groups.get(renaming - 1).is_some_and(|g| g.name != text) {
+                          self.set(move |c| {
+                              if let Some(g) = c.bar.groups.get_mut(renaming - 1) {
+                                  g.name = text.clone();
+                              }
+                          });
+                      }
+                  }
+                  if crate::views::start::moving() {''')
+          sub(A, 'self.st.cfg.bar.start_edit = false;', 'self.st.cfg.bar.start_edit = false;\n                self.st.cfg.bar.start_rename = 0;\n                self.st.cfg.bar.start_open = 0;')
+
+          # optional search button beside Start, drawn in the accent colour
+          sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub search_button: bool,')
+          sub(C, 'show_all: false,', 'show_all: false,\n            search_button: false,')
+          p = 'crates/shell/src/ui.rs'
+          s = open(p, encoding='utf-8').read()
+          a = s.index('{', s.index('enum Drawn')) + 1
+          s = s[:a] + '\n    /// The magnifying glass of the search button.\n    Find,' + s[a:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(s)
+          sub('shell/src/ui.rs', '        Drawn::Mark => {\n', '        Drawn::Find => p.icon(g::SEARCH, r, r.h * 0.82, c.accent),\n        Drawn::Mark => {\n')
+          sub(B, 's.pic = Some(START.into());\n    });\n', '''s.pic = Some(START.into());
+              });
+              if st.cfg.bar.search_button {
+                  f.add(SLOT, |ui, r| {
+                      let a = r.center(36.0, 32.0);
+                      let size = (icon * 1.15).min(30.0);
+                      ui.out.sprites.push(Sprite { key: "search".into(), r: a.center(size, size), draw: Drawn::Find, magnify: true });
+                      ui.spot(a, tr("Search"), 11.0, Act::Toggle(What::Start)).pic = Some("search".into());
+                  });
+              }
+          ''')
+          sub(L, 'ctx.w - MARGIN * 2.0 - others - status', 'ctx.w - MARGIN * 2.0 - others - status - if st.cfg.bar.search_button { 44.0 } else { 0.0 }')
+          sub(A, 'was.bar.full != now.bar.full', 'was.bar.full != now.bar.full || was.bar.search_button != now.bar.search_button')
+          sub('shell/src/views/settings.rs', 'tr("Full bar") => true));', 'tr("Full bar") => true));\nl.toggle(tr("Search button"), tr("A magnifying glass beside the Start button"), cfg.bar.search_button, |c| c.bar.search_button ^= true);')
+          sub('shell/src/ui.rs', '(Drawn::Mark, Drawn::Mark) => true,', '(Drawn::Mark, Drawn::Mark) => true,\n            (Drawn::Find, Drawn::Find) => true,')
+
+          # the search button opens its own page: apps used lately, recent files and shortcuts
+          sub(C, 'pub search_button: bool,', 'pub search_button: bool,\n    pub search_mode: bool,\n    pub recent_apps: Vec<String>,')
+          sub(C, 'search_button: false,', 'search_button: false,\n            search_mode: false,\n            recent_apps: Vec::new(),')
+          sub(S, '    if custom(st) {\n        let b = &st.cfg.bar;', '    if st.cfg.bar.search_mode {\n        return (640.0, 540.0f32.min(ctx.h - 24.0));\n    }\n    if custom(st) {\n        let b = &st.cfg.bar;')
+          sub(S, 'let list = if custom(st) { height(st) } else {', 'let list = if st.cfg.bar.search_mode { 420.0 } else if custom(st) { height(st) } else {')
+          sub(S, '    if custom(st) {\n        return groups(ui, a);', '    if st.cfg.bar.search_mode {\n        return search_home(ui, a);\n    }\n    if custom(st) {\n        return groups(ui, a);')
+          with open('crates/' + S, 'a', encoding='utf-8', newline='\n') as out:
+              out.write('''
+          thread_local!(static FROM_SEARCH: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+
+          /// Whether the press on the bar was on the search button.
+          pub fn from_search(yes: bool) {
+              FROM_SEARCH.set(yes.then(std::time::Instant::now));
+          }
+          pub fn take_search() -> bool {
+              FROM_SEARCH.take().is_some_and(|at| at.elapsed().as_secs() < 2)
+          }
+
+          /// What the search button shows before anything is typed.
+          fn search_home(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              ui.text("Recent apps", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let row = a.cut_top(TILE);
+              let used: Vec<&String> = st.cfg.bar.recent_apps.iter().filter(|id| st.apps.iter().any(|p| p.id == **id)).take(COLS).collect();
+              if used.is_empty() {
+                  ui.center("Apps you use will appear here", row, 12.0, 400, c.faint);
+              }
+              for (id, r) in used.into_iter().zip(row.columns(COLS, 0.0)) {
+                  tile(ui, r, id);
+              }
+              ui.text(tr("Recent"), a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              for (name, path) in st.recent.iter().take(4) {
+                  let mut r = a.cut_top(44.0).inset(2.0, 2.0);
+                  ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                  r.cut_left(12.0);
+                  ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+                  r.cut_left(10.0);
+                  ui.text(name, r, 12.5, 400, c.text);
+              }
+              ui.text("Quick access", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let links = [("File Explorer", "explorer.exe"), ("Windows Settings", "ms-settings:"), ("Task Manager", "taskmgr.exe"), ("Downloads", "shell:Downloads")];
+              for ((label, target), r) in links.into_iter().zip(a.cut_top(40.0).columns(4, 8.0)) {
+                  ui.p.fill(r, 12.0, c.track);
+                  ui.center(label, r, 12.0, 600, c.text);
+                  ui.spot(r, label, 12.0, Act::Url(target.into()));
+              }
+          }
+          ''')
+          sub(I, 'if button == Button::Left && place.and_then(', 'if matches!(slot, Slot::Bar(_)) {\n            let search = place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| s.pic.as_deref() == Some("search"));\n            crate::views::start::from_search(search);\n        }\n        if button == Button::Left && place.and_then(')
+          sub(A, 'self.st.cfg.bar.start_rename = 0;\n                self.st.cfg.bar.start_open = 0;', 'self.st.cfg.bar.start_rename = 0;\n                self.st.cfg.bar.start_open = 0;\n                self.st.cfg.bar.search_mode = crate::views::start::take_search();')
+          sub(A, 'if self.st.cfg.search.recent || self.st.cfg.bar.show_recent {', 'if self.st.cfg.search.recent || self.st.cfg.bar.show_recent || self.st.cfg.bar.search_mode {')
+          sub(A, 'let renaming = self.st.cfg.bar.start_rename;', '''if let Some(id) = self.st.tasks.iter().find(|t| t.windows.contains(&self.st.active)).map(|t| t.id.clone()) {
+                      if self.st.cfg.bar.recent_apps.first() != Some(&id) {
+                          self.set(move |c| {
+                              c.bar.recent_apps.retain(|a| *a != id);
+                              c.bar.recent_apps.insert(0, id.clone());
+                              c.bar.recent_apps.truncate(12);
+                          });
+                      }
+                  }
+                  let renaming = self.st.cfg.bar.start_rename;''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
