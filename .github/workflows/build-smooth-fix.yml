@@ -1799,7 +1799,7 @@ jobs:
                                       b.tint = tint;
                                   }
                               }));
-                              i(' ', &format!("\\u{1}{hex}{name}"), set)
+                              i('\\0', &format!("\\u{1}{hex}{name}"), set)
                           })
                           .collect()
                   }
@@ -1814,7 +1814,7 @@ jobs:
                                       (b.span, b.tall) = (wide, tall);
                                   }
                               }));
-                              i(if now == Some((wide, tall)) { g::CHECK } else { ' ' }, &format!("{wide} \\u{00d7} {tall}"), set)
+                              i(if now == Some((wide, tall)) { g::CHECK } else { '\\0' }, &format!("\\u{2}{wide} \\u{00d7} {tall}"), set)
                           })
                           .collect()
                   }
@@ -1834,10 +1834,10 @@ jobs:
                       vec![i('\\u{E71D}', "Box", add(false)), i('\\u{E8FD}', "Loose apps", add(true))]
                   }
                   Menu::StartShow => {
-                      let tick = |on: bool| if on { g::CHECK } else { ' ' };
+                      let tick = |on: bool| if on { g::CHECK } else { '\\0' };
                       let recent = Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.bar.show_recent ^= true));
                       let all = Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.bar.show_all ^= true));
-                      vec![i(tick(st.cfg.bar.show_recent), "Recent files", recent), i(tick(st.cfg.bar.show_all), "All apps", all)]
+                      vec![i(tick(st.cfg.bar.show_recent), "\\u{2}Recent files", recent), i(tick(st.cfg.bar.show_all), "\\u{2}All apps", all)]
                   }
           ''')
           sub(M, '        ui.spot(r, &i.label, 11.0, i.act);\n', '''        if let Some(rest) = i.label.strip_prefix('\\u{1}') {
@@ -1845,7 +1845,7 @@ jobs:
                       ui.spot(r, name, 11.0, i.act);
                       let mut q = r.inset(11.0, 0.0);
                       let dot = q.cut_left(16.0);
-                      ui.p.circle(dot.cx(), dot.cy(), 8.0, smooth_core::color::rgb(u32::from_str_radix(hex, 16).unwrap_or(0)));
+                      ui.p.fill(rect(dot.cx() - 8.0, dot.cy() - 8.0, 16.0, 16.0), 4.0, smooth_core::color::rgb(u32::from_str_radix(hex, 16).unwrap_or(0)));
                       q.cut_left(12.0);
                       ui.text(name, q, 13.0, 400, c.text);
                       continue;
@@ -1927,6 +1927,30 @@ jobs:
                               if id == "\\u{1}desktop" && self.st.wins.iter().any(|w| !w.minimized) {
                                   self.show_desktop();
                               }''')
+
+          # rows without an icon leave its place empty, and can still be clicked
+          sub(M, 'ui.p.icon(i.glyph, q.cut_left(16.0), 14.0, if i.bad { c.bad } else { c.dim });', "let at = q.cut_left(16.0);\n        if i.glyph != '\\0' {\n            ui.p.icon(i.glyph, at, 14.0, if i.bad { c.bad } else { c.dim });\n        }")
+
+          # ticks sit at the right end of their row
+          sub(M, "        if let Some(rest) = i.label.strip_prefix('\\u{1}') {", """        if let Some(name) = i.label.strip_prefix('\\u{2}') {
+                      ui.spot(r, name, 11.0, i.act);
+                      let mut q = r.inset(11.0, 0.0);
+                      let tick = q.cut_right(16.0);
+                      if i.glyph != '\\0' {
+                          ui.p.icon(i.glyph, tick, 14.0, c.accent);
+                      }
+                      ui.text(name, q, 13.0, 400, c.text);
+                      continue;
+                  }
+                  if let Some(rest) = i.label.strip_prefix('\\u{1}') {""")
+          # with Start open, the other button turns the same panel into its page instead of closing it
+          sub(S, 'pub fn take_search() -> bool {', 'pub fn pending_search() -> bool {\n    FROM_SEARCH.get().is_some_and(|at| at.elapsed().as_secs() < 2)\n}\npub fn take_search() -> bool {')
+          sub('shell/src/acts.rs', 'if self.is_open(&w, at.monitor) && !self.soft {', """if w == What::Start && self.is_open(&w, at.monitor) && self.st.cfg.bar.search_mode != crate::views::start::pending_search() {
+                              let to = crate::views::start::take_search();
+                              self.st.drafts.insert(crate::state::Field::Search, Default::default());
+                              self.set(move |c| (c.bar.search_mode, c.bar.start_edit, c.bar.start_open) = (to, false, 0));
+                              self.dirty |= crate::views::topic::ALL;
+                          } else if self.is_open(&w, at.monitor) && !self.soft {""")
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
