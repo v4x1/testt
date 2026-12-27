@@ -1039,7 +1039,6 @@ jobs:
           sub(B, 'r: a.center(icon, icon), draw: Drawn::Mark', 'r: a.center(icon * 1.3, icon * 1.3), draw: Drawn::Mark')
 
           # full bar: everything sits lower, and is larger
-          edit(B, 'let icon = st.cfg.bar.icon_size;', 'let icon = if st.cfg.bar.full { st.cfg.bar.icon_size.max(30.0) } else { st.cfg.bar.icon_size };')
           edit(B, 'a.center(icon * 1.3, icon * 1.3)', 'a.center((icon * 1.3).min(36.0), (icon * 1.3).min(36.0))')
           # square sections in the full bar, so a highlight at the end is not rounded off
           edit('shell/src/surface.rs', 'radius: views::radius(&self.what, r.h) * cx.scale }', 'radius: if cx.st.cfg.bar.full && matches!(self.what, What::Island(_)) { 0.0 } else { views::radius(&self.what, r.h) * cx.scale } }')
@@ -1062,8 +1061,6 @@ jobs:
           sub('shell/src/views/mod.rs', 'What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,', 'What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY | ICONS,')
 
           # full bar: only the app icons and the Start mark sit a little lower; the bar is centred on everything else
-          edit(B, 'r.cy() - icon / 2.0 - 1.0, icon, icon)', 'r.cy() - icon / 2.0 + if ui.st.cfg.bar.full { 2.0 } else { -1.0 }, icon, icon)')
-          edit(B, 'let a = r.center(36.0, 32.0);\n        ui.out.sprites.push(Sprite { key: START.into()', 'let mut a = r.center(36.0, 32.0);\n        if ui.st.cfg.bar.full {\n            a.y += 3.0;\n        }\n        ui.out.sprites.push(Sprite { key: START.into()')
 
           # right-click menu: settings, Task Manager, quit
           p = 'crates/shell/src/views/menu.rs'
@@ -1091,6 +1088,18 @@ jobs:
           assert sum('cfg.home.todo' in l for l in s) == 1
           open(p, 'w', encoding='utf-8', newline='\n').write('\n'.join(l for l in s if 'cfg.home.todo' not in l))
           sub('core/src/config.rs', 'stash: true, todo: true,', 'stash: true, todo: false,')
+
+          # full bar: maximised windows reach just under its top, leaving no gap
+          sub('shell/src/overlay.rs', 'let height = (layout::STRIP * self.scale).round() as i32;', 'let tall = if st.cfg.bar.full { 60.0 } else { layout::STRIP };\n        let height = (tall * self.scale).round() as i32;')
+          # clipboard: the tabs are as wide as the preview, the search as wide as the list
+          sub('shell/src/views/clips.rs', 'ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);\n    top.cut_right(10.0);', 'ui.segments(top.cut_right(top.w * 0.42), &sorts);\n    top.cut_right(14.0);')
+          p = 'crates/shell/src/views/clips.rs'
+          s = open(p, encoding='utf-8').read()
+          if 'let w: f32 = sorts.iter()' in s:
+              a = s.index('    let w: f32 = sorts.iter()')
+              open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + s[s.index('\n', a) + 1:])
+          # Start with Windows follows the copy that is running, not one that was moved or replaced
+          sub('shell/src/app.rs', 'st.autostart = crate::install::autostart();\n        let to = Services', 'st.autostart = crate::install::autostart();\n        if st.autostart {\n            let _ = crate::install::set_autostart(true);\n        }\n        let to = Services')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
