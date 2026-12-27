@@ -993,7 +993,7 @@ jobs:
           b = s.index('\n    }\n}', a)
           s = s[:a] + s[b:]
           open(p, 'w', encoding='utf-8', newline='\n').write(s)
-          edit(Q, '_ if n.bluetooth.is_none() => tr("Not available"),', '_ if n.bluetooth.is_none() => "Not supported on this PC",')
+          edit(Q, '_ if n.bluetooth.is_none() => tr("Not available"),', '_ if n.bluetooth.is_none() => "Not supported",')
           # drag a background icon down to the bar to pin it, and off the bar to unpin it
           edit(Q, 's.tip = Some(tip);\n    ui.picture(&IconRef::File(format!("tray:{i}"))', 's.tip = Some(tip);\n    s.drag = Some(format!("tray|{i}"));\n    ui.picture(&IconRef::File(format!("tray:{i}"))')
           edit(I, 'match (slot, drag.clone()) {', """match (slot, drag.clone()) {
@@ -1100,6 +1100,272 @@ jobs:
               open(p, 'w', encoding='utf-8', newline='\n').write(s[:a] + s[s.index('\n', a) + 1:])
           # Start with Windows follows the copy that is running, not one that was moved or replaced
           sub('shell/src/app.rs', 'st.autostart = crate::install::autostart();\n        let to = Services', 'st.autostart = crate::install::autostart();\n        if st.autostart {\n            let _ = crate::install::set_autostart(true);\n        }\n        let to = Services')
+
+          # animations: the clipboard's clear button, the sliding tab highlight and the switch knobs
+          sub('shell/src/views/start.rs', 'fn glide(key: usize', 'pub fn glide(key: usize')
+          p = 'crates/shell/src/views/clips.rs'
+          s = open(p, encoding='utf-8').read()
+          a = s.index('    // What is kept for good stays')
+          b = s.index('    ui.field(top, Field::Clips', a)
+          s = s[:a] + '''    // The button shrinks and fades away, and the search stretches into its place.
+              let more = st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned));
+              let to = [if more { TOP + 10.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+              let wide = crate::views::start::glide(70001, to, to)[0];
+              if wide > 0.5 {
+                  let slot = top.cut_left(wide);
+                  let size = (wide - 10.0).max(0.0);
+                  let b = smooth_core::rect(slot.x, slot.cy() - size / 2.0, size, size);
+                  ui.p.fill(b, 14.0, c.well);
+                  ui.p.icon(g::DELETE, b, 16.0 * (wide / (TOP + 10.0)), c.dim.alpha(wide / (TOP + 10.0)));
+                  if more {
+                      let clear = tr("Clear everything");
+                      ui.spot(b, clear, 14.0, Act::StashClear).tip = Some(clear.to_string());
+                  }
+              }
+          ''' + s[b:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(s)
+          U = 'shell/src/ui.rs'
+          sub(U, 'for ((label, on, act), cell) in items.iter().zip(cells) {\n            if *on {\n                self.p.fill(cell, 9.5, self.c.raised);\n            }\n', '''let cells: Vec<Rect> = cells.into_iter().collect();
+                  if let Some(cell) = items.iter().position(|x| x.1).and_then(|i| cells.get(i)) {
+                      let key = 80000 + items.iter().map(|x| x.0.len()).sum::<usize>() * 31 + items.len() + r.y as usize * 1000;
+                      let to = [cell.x, cell.y, cell.w, cell.h];
+                      let [x, y, w, h] = crate::views::start::glide(key, to, to);
+                      self.p.fill(rect(x, y, w, h), 9.5, self.c.raised);
+                  }
+                  for ((label, on, act), cell) in items.iter().zip(cells) {
+          ''')
+          sub(U, 'let x = if on { t.right() - 12.0 } else { t.x + 12.0 };', 'let to = [if on { t.right() - 12.0 } else { t.x + 12.0 }, 0.0, 0.0, 0.0];\n        let x = crate::views::start::glide(1_000_000 + r.y as usize * 7 + r.x as usize * 100_003, to, to)[0];')
+          sub(A, 'Tick::Glide => self.dirty |= topic::VIEW,', 'Tick::Glide => self.dirty |= topic::ALL,')
+
+          # Start: boxes and headings line up with the search bar, and empty boxes say what to do
+          S = 'shell/src/views/start.rs'
+          sub(S, 'let (unit, left, top) = (a.w / 6.0, a.x, a.y);', 'let (unit, left, top) = ((a.w + 8.0) / 6.0, a.x, a.y);')
+          sub(S, 'let to = [unit * col as f32 + 4.0, y, unit * w as f32 - 8.0, h];', 'let to = [unit * col as f32, y, unit * w as f32 - 8.0, h];')
+          p = 'crates/' + S
+          t = open(p, encoding='utf-8').read()
+          for head in ('Recent', 'All apps'):
+              t = t.replace('ui.text(tr("%s"), a.cut_top(34.0).inset(6.0, 0.0)' % head, 'ui.text(tr("%s"), a.cut_top(34.0).inset(14.0, 0.0)' % head)
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          sub(S, 'let cells = shown + usize::from(over);', '''let cells = shown + usize::from(over);
+                  if cells == 0 && seen > 0 {
+                      let hint = if edit { "Drag apps here" } else { "Nothing here yet" };
+                      ui.center(hint, rect(whole.x, whole.y + 34.0, whole.w, TILE), 12.0, 400, c.faint);
+                  }''')
+
+          # Start editor: drag to add, colour and delete; undo; a floating preview; "Add to" on right-click
+          sub(C, 'pub show_all: bool,', 'pub show_all: bool,\n    pub removed: Vec<Group>,')
+          sub(C, 'show_all: false,', 'show_all: false,\n            removed: Vec::new(),')
+          def ed(old, new): sub(S, old, new)
+          ed('FROM.set((x, y, w, h));', 'FROM.set((x, y, w, h));\n    let moves = !matches!(part.get(1), Some(&"size" | &"menu"));\n    DRAG.set(moves.then(|| (key.to_string(), 0.0, 0.0)));\n    HOME.set(None);')
+          ed('pub fn dragged(key: &str, x: f32, y: f32) -> Option<Change> {\n    let (px, py, w, h) = FROM.get();', 'pub fn dragged(key: &str, x: f32, y: f32) -> Option<Change> {\n    let (px, py, w, h) = FROM.get();\n    DRAG.with_borrow_mut(|d| {\n        if let Some(d) = d {\n            (d.1, d.2) = (x - px, y - py);\n        }\n    });')
+          ed('pub fn dropped(key: &str, target: Option<&str>) -> Option<Change> {', 'pub fn dropped(key: &str, target: Option<&str>) -> Option<Change> {\n    DRAG.set(None);')
+          ed('let before = over.get(3).cloned();', 'let before = over.get(3).cloned();\n    let bin = over.get(1).is_some_and(|k| k == "trash");\n    let inside_menu = target.is_some();')
+          ed('match kind.as_str() {\n            "head" => {', '''match kind.as_str() {
+                      "head" | "box" if bin => {
+                          if from < groups.len() {
+                              let g = groups.remove(from);
+                              c.bar.removed.push(g);
+                          }
+                      }
+                      "color" => {
+                          if let Some(g) = to.and_then(|t| groups.get_mut(t)).filter(|g| g.tint != 0) {
+                              g.tint = from as u32;
+                          }
+                      }
+                      "new" if inside_menu => {
+                          let at = to.unwrap_or(groups.len());
+                          let g = if from == 1 {
+                              Group { name: "Apps".into(), tint: 0, span: 6, tall: 9, apps: Vec::new() }
+                          } else {
+                              Group { name: "New box".into(), tint: TINTS[groups.len() % TINTS.len()], span: 2, tall: 2, apps: Vec::new() }
+                          };
+                          groups.insert(at, g);
+                          c.bar.start_sel = at;
+                      }
+                      "head" | "box" => {''')
+          ed('''if i < c.bar.groups.len() {
+                      c.bar.groups.remove(i);
+                  }''', '''if i < c.bar.groups.len() {
+                      let g = c.bar.groups.remove(i);
+                      c.bar.removed.push(g);
+                  }''')
+          # the toolbar: chips and colours can be dragged, plus a bin and undo
+          ed('let i = chosen(st);\n    ui.field(row.cut_left(170.0)', '''grip(ui, "start|new|0");
+              let i = chosen(st);
+              ui.field(row.cut_left(170.0)''')
+          ed('ui.spot(r, "Color", 11.0, change(move |c| {\n            if let Some(g) = c.bar.groups.get_mut(i) {\n                g.tint = t;\n            }\n        }));', 'ui.spot(r, "Color: click, or drag onto a box", 11.0, change(move |c| {\n            if let Some(g) = c.bar.groups.get_mut(i) {\n                g.tint = t;\n            }\n        }));\n        grip(ui, &format!("start|color|{t}"));')
+          ed('let on = if st.cfg.bar.show_recent {', '''grip(ui, "start|new|1");
+              chip(ui, &mut row, "🗑 Drop a box here", Act::None);
+              grip(ui, "start|trash|0");
+              if !st.cfg.bar.removed.is_empty() {
+                  chip(ui, &mut row, "↶ Undo delete", change(|c| {
+                      if let Some(g) = c.bar.removed.pop() {
+                          c.bar.groups.push(g);
+                      }
+                  }));
+              }
+              let on = if st.cfg.bar.show_recent {''')
+          ed('fn chip(ui: &mut Ui,', '''thread_local!(static DRAG: std::cell::RefCell<Option<(String, f32, f32)>> = const { std::cell::RefCell::new(None) });
+          thread_local!(static HOME: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) });
+
+          /// Makes the spot just added something to drag, and remembers where it is while it is dragged.
+          fn grip(ui: &mut Ui, key: &str) {
+              let Some(s) = ui.out.spots.last_mut() else { return };
+              s.drag = Some(key.to_string());
+              if DRAG.with_borrow(|d| d.as_ref().is_some_and(|d| d.0 == key)) {
+                  HOME.set(Some((s.r.cx(), s.r.cy())));
+              }
+          }
+
+          /// What is being dragged, floating under the pointer.
+          fn ghost(ui: &mut Ui) {
+              let (Some((key, dx, dy)), Some((x, y))) = (DRAG.with_borrow(Clone::clone), HOME.get()) else { return };
+              let (x, y, c, st) = (x + dx, y + dy, ui.c, ui.st);
+              let part: Vec<&str> = key.splitn(4, '|').collect();
+              let number = part.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+              match part.get(1) {
+                  Some(&"app" | &"in") => {
+                      if let Some(id) = part.get(3) {
+                          ui.p.fill(rect(x - 30.0, y - 30.0, 60.0, 60.0), 16.0, c.raised);
+                          ui.picture(&IconRef::App((*id).into()), rect(x - 20.0, y - 20.0, 40.0, 40.0));
+                      }
+                  }
+                  Some(&"color") => ui.p.circle(x, y, 14.0, smooth_core::color::rgb(number as u32)),
+                  kind => {
+                      let name = match kind {
+                          Some(&"new") => "New",
+                          _ => st.cfg.bar.groups.get(number).map_or("Box", |g| g.name.as_str()),
+                      };
+                      let r = rect(x - 70.0, y - 17.0, 140.0, 34.0);
+                      ui.p.fill(r, 17.0, c.raised);
+                      ui.center(name, r, 13.0, 600, c.text);
+                  }
+              }
+          }
+
+          fn chip(ui: &mut Ui,''')
+          ed('spot.drag = Some(format!("start|head|{i}"));', 'spot.drag = Some(format!("start|head|{i}"));\n            grip(ui, &format!("start|head|{i}"));')
+          ed('ui.spot(q, &name, 16.0, act).drag = Some(key);', 'ui.spot(q, &name, 16.0, act);\n    grip(ui, &key);')
+          ed('    if edit {\n        let i = chosen(st);\n        ui.text(', '    if !edit {\n        return;\n    }\n    {\n        let i = chosen(st);\n        ui.text(')
+          ed('small(ui, r, id, add, format!("start|app|0|{id}"));\n            }\n        }\n    }\n', 'small(ui, r, id, add, format!("start|app|0|{id}"));\n            }\n        }\n    }\n    ghost(ui);\n')
+          sub(I, 'if let Some(f) = crate::views::start::dragged(&id, x, y) {\n                self.set(|c| f(c));\n            }', 'if let Some(f) = crate::views::start::dragged(&id, x, y) {\n                self.set(|c| f(c));\n            }\n            self.dirty |= topic::ALL;')
+          sub(I, 'if let Some(f) = crate::views::start::dropped(_id, target.as_deref()) {', 'self.dirty |= topic::ALL;\n            if let Some(f) = crate::views::start::dropped(_id, target.as_deref()) {')
+          sub('shell/src/views/menu.rs', 'let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];\n', '''let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
+                      for (at, group) in st.cfg.bar.groups.iter().enumerate().take(8) {
+                          if !group.apps.contains(id) {
+                              let app = id.clone();
+                              let add = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                                  if let Some(to) = c.bar.groups.get_mut(at).filter(|to| !to.apps.contains(&app)) {
+                                      to.apps.push(app.clone());
+                                  }
+                              }));
+                              v.push(i(g::ADD, &format!("Add to {}", group.name), add));
+                          }
+                      }
+          ''')
+
+          # a box opens as a pop-up over the menu: five apps across, scrolled with the wheel
+          sub(C, 'pub start_open: usize,', 'pub start_open: usize,\n    pub start_scroll: usize,')
+          sub(C, 'start_open: 0,', 'start_open: 0,\n            start_scroll: 0,')
+          ed('return 56.0 + inside(st).len().div_ceil(COLS).max(1) as f32 * TILE;', 'return (st.cfg.bar.start_h - 146.0).max(200.0);')
+          ed('change(move |c| c.bar.start_open = i + 1)', 'change(move |c| (c.bar.start_open, c.bar.start_scroll) = (i + 1, 0))')
+          ed('''    if st.cfg.bar.start_open > 0 {
+                  return folder(ui, a);
+              }
+              SHOWN.with(|m| m.borrow_mut().remove(&(EVERY + 1)));
+          ''', '''    if st.cfg.bar.start_open == 0 {
+                  SHOWN.with(|m| m.borrow_mut().remove(&(EVERY + 1)));
+              }
+          ''')
+          ed('fn groups(ui: &mut Ui, mut a: Rect) {', '''fn groups(ui: &mut Ui, a: Rect) {
+              menu(ui, a);
+              if ui.st.cfg.bar.start_open > 0 {
+                  folder(ui, a);
+              }
+          }
+
+          fn menu(ui: &mut Ui, mut a: Rect) {''')
+          p = 'crates/' + S
+          t = open(p, encoding='utf-8').read()
+          a = t.index('fn folder(ui: &mut Ui')
+          b = t.index('fn groups(ui: &mut Ui', a)
+          t = t[:a] + '''thread_local!(static ROWS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+          /// The first row shown after the wheel has turned by `rows`.
+          pub fn scrolled(now: usize, rows: i32) -> usize {
+              (now as i32 + rows).clamp(0, ROWS_LEFT.get() as i32) as usize
+          }
+
+          fn folder(ui: &mut Ui, a: Rect) {
+              const ACROSS: usize = 5;
+              let (st, c) = (ui.st, ui.c);
+              let (open, edit) = (st.cfg.bar.start_open, st.cfg.bar.start_edit);
+              let group = st.cfg.bar.groups.get(open.wrapping_sub(1));
+              let ids = inside(st);
+              let view = height(st);
+              let total = ids.len().div_ceil(ACROSS).max(1);
+              let seen = total.min(4).min(((view - 80.0) / TILE).max(1.0) as usize);
+              ROWS_LEFT.set(total - seen);
+              let first = st.cfg.bar.start_scroll.min(total - seen);
+              let (w, h) = ((ACROSS as f32 * 104.0 + 28.0).min(a.w - 8.0), 52.0 + seen as f32 * TILE + 10.0);
+              let from = SHOWN.with(|m| m.borrow().get(&open.wrapping_sub(1)).copied()).unwrap_or([a.w / 3.0, view / 3.0, a.w / 3.0, 80.0]);
+              let [x, y, gw, gh] = glide(EVERY + 1, from, [(a.w - w) / 2.0, ((view - h) / 2.0).max(0.0), w, h]);
+              let card = rect(a.x + x, a.y + y, gw, gh);
+              // The menu stays behind, dimmed; a click on it closes the box.
+              let behind = rect(a.x, a.y, a.w, view);
+              ui.p.fill(behind, 18.0, smooth_core::color::rgb(0).alpha(0.55));
+              ui.spot(behind, "Close", 18.0, change(|c| c.bar.start_open = 0)).glow = None;
+              ui.p.fill(card, 22.0, c.solid);
+              if let Some(g) = group.filter(|g| g.tint != 0) {
+                  ui.p.fill(card, 22.0, smooth_core::color::rgb(g.tint).alpha(0.18));
+              }
+              ui.spot(card, "Box", 22.0, Act::None).glow = None;
+              let mut body = card.inset(14.0, 0.0);
+              let mut head = body.cut_top(52.0).inset(0.0, 10.0);
+              let close = head.cut_right(34.0);
+              ui.p.fill(close, 16.0, c.track);
+              ui.center("×", close, 16.0, 600, c.text);
+              ui.spot(close, "Close", 16.0, change(|c| c.bar.start_open = 0));
+              ui.text(group.map_or("Apps", |g| g.name.as_str()), head.inset(8.0, 0.0), 16.0, 600, c.text);
+              for line in ids.chunks(ACROSS).skip(first).take(seen) {
+                  let row = body.cut_top(TILE);
+                  if row.bottom() > card.bottom() {
+                      break;
+                  }
+                  for (id, r) in line.iter().zip(row.columns(ACROSS, 0.0)) {
+                      if edit && open != EVERY {
+                          let gone = id.clone();
+                          small(ui, r, id, change(move |c| {
+                              if let Some(g) = c.bar.groups.get_mut(open - 1) {
+                                  g.apps.retain(|a| *a != gone);
+                              }
+                          }), format!("start|in|{}|{id}", open - 1));
+                      } else {
+                          tile(ui, r, id);
+                      }
+                  }
+              }
+              if total > seen {
+                  let track = rect(card.right() - 9.0, card.y + 56.0, 4.0, (card.h - 68.0).max(0.0));
+                  ui.p.fill(track, 2.0, c.track);
+                  let thumb = track.h * seen as f32 / total as f32;
+                  ui.p.fill(rect(track.x, track.y + (track.h - thumb) * first as f32 / (total - seen) as f32, 4.0, thumb), 2.0, c.dim);
+              }
+          }
+
+          ''' + t[b:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          sub(I, 'let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill)));', '''if self.panel() == Some(&What::Start) && self.st.cfg.bar.start_open > 0 {
+                      self.turned += delta;
+                      let steps = self.turned / 120;
+                      if steps != 0 {
+                          self.turned -= steps * 120;
+                          let row = crate::views::start::scrolled(self.st.cfg.bar.start_scroll, -steps);
+                          self.set(move |c| c.bar.start_scroll = row);
+                      }
+                      return;
+                  }
+                  let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill)));''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
