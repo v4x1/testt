@@ -2166,6 +2166,117 @@ jobs:
           open(p, 'w', encoding='utf-8', newline='\n').write(t)
           # the Windows mark stays still when it was the search button that opened the panel
           sub('shell/src/surface.rs', 'pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {\n', 'pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {\n        let on = on && !cx.st.cfg.bar.search_mode;\n')
+
+          # pop-up close button, side-by-side menu lists, three box sizes, freer scrolling, no hover box, dot kept clear
+          def replace_all(path, pairs):
+              p = 'crates/' + path
+              t = open(p, encoding='utf-8').read()
+              for old, new in pairs:
+                  assert t.count(old) == 1, (path, old, t.count(old))
+                  t = t.replace(old, new)
+              open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          replace_all(S, [
+              ('const SIZES: [(usize, usize); 4] = [(2, 2), (3, 2), (3, 3), (4, 4)];', 'const SIZES: [(usize, usize); 3] = [(2, 2), (3, 2), (3, 3)];'),
+              ('if loose(g) { 6 } else { g.span.clamp(2, 4) }', 'if loose(g) { 6 } else { g.span.clamp(2, 3) }'),
+              ('return g.tall.clamp(2, 4);', 'return g.tall.clamp(2, 3);'),
+              ('    let grid = rect(card.x + 14.0,', '''    let close = rect(card.right() - 44.0, card.y + 10.0, 30.0, 30.0);
+              ui.p.fill(close, 15.0, c.track.alpha(c.track.a * p));
+              ui.center("\\u{00d7}", close, 17.0, 600, c.text.alpha(p));
+              ui.spot(close, "Close", 15.0, change(|c| c.bar.start_open = 0));
+              let grid = rect(card.x + 14.0,'''),
+          ])
+          sub(C, 'pub search_button: bool,', 'pub search_button: bool,\n    pub sub: u8,\n    pub pinned: bool,')
+          sub(C, 'search_button: false,', 'search_button: false,\n            sub: 0,\n            pinned: false,')
+          replace_all(M, [
+              ('[(2usize, 2usize), (3, 2), (3, 3), (4, 4)]', '[(2usize, 2usize), (3, 2), (3, 3)]'),
+              ('(b.span.clamp(2, 4), b.tall.clamp(2, 4)));', '(b.span.clamp(2, 3), b.tall.clamp(2, 3)));'),
+              ('b.span.clamp(2, 4), b.tall.clamp(2, 4)), Act::Open(What::Menu(Menu::StartSize(at)))', 'b.span.clamp(2, 3), b.tall.clamp(2, 3)), Act::None'),
+              ('"Size: {} \\u{00d7} {}  \\u{203a}"', '"\\u{3}2Size: {} \\u{00d7} {}  \\u{203a}"'),
+              ('"Colour  \\u{203a}", Act::Open(What::Menu(Menu::StartColors(at)))', '"\\u{3}1Colour  \\u{203a}", Act::None'),
+              ('"Rename", rename', '"\\u{3}0Rename", rename'),
+              ('"Delete", delete', '"\\u{3}0Delete", delete'),
+              ("        if let Some(name) = i.label.strip_prefix('\\u{2}') {", """        if let Some(rest) = i.label.strip_prefix('\\u{3}') {
+                      let (which, name) = rest.split_at(1);
+                      ui.spot(r, name, 11.0, i.act).drag = Some(format!("sub:{which}"));
+                      let mut q = r.inset(11.0, 0.0);
+                      let at = q.cut_left(16.0);
+                      if i.glyph != '\\0' {
+                          ui.p.icon(i.glyph, at, 14.0, c.dim);
+                      }
+                      q.cut_left(12.0);
+                      ui.text(name, q, 13.0, 400, c.text);
+                      continue;
+                  }
+                  if let Some(name) = i.label.strip_prefix('\\u{2}') {"""),
+              ('pub fn draw(ui: &mut Ui, m: &Menu) {\n    let c = ui.c;\n    let mut a = ui.p.area().inset(7.0, 7.0);\n    for i in items(ui.st, ui.ctx.monitor, m) {', '''/// The list that opens beside a box's menu, if one is showing.
+          fn beside(st: &State, m: &Menu) -> Option<Menu> {
+              match (m, st.cfg.bar.sub) {
+                  (Menu::StartBox(at), 1) => Some(Menu::StartColors(*at)),
+                  (Menu::StartBox(at), 2) => Some(Menu::StartSize(*at)),
+                  _ => None,
+              }
+          }
+          const BESIDE: f32 = 170.0;
+
+          pub fn draw(ui: &mut Ui, m: &Menu) {
+              let mut a = ui.p.area().inset(7.0, 7.0);
+              if let Some(next) = beside(ui.st, m) {
+                  let right = a.cut_right(BESIDE);
+                  ui.p.fill(rect(right.x, right.y, 1.0, right.h), 0.0, ui.c.line);
+                  let list = items(ui.st, ui.ctx.monitor, &next);
+                  lines(ui, right, list);
+              }
+              let list = items(ui.st, ui.ctx.monitor, m);
+              lines(ui, a, list);
+          }
+          fn lines(ui: &mut Ui, mut a: smooth_core::Rect, list: Vec<Option<Item>>) {
+              let c = ui.c;
+              for i in list {'''),
+              ('    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)\n}', '''    let tall = |v: &[Option<Item>]| v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0;
+              match beside(st, m) {
+                  Some(next) => (w.ceil() + 68.0 + BESIDE, tall(&v).max(tall(&items(st, ctx.monitor, &next)))),
+                  None => (w.ceil() + 68.0, tall(&v)),
+              }
+          }'''),
+          ])
+          # hovering opens the list and leaving closes it; a click keeps it open
+          sub(I, 'let was = std::mem::replace(&mut self.hover, hit);', '''if matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StartBox(_)))) && !self.st.cfg.bar.pinned {
+                      let over = hit.and_then(|(w, slot, place)| {
+                          if !matches!(slot, Slot::Menu) {
+                              return None;
+                          }
+                          let k = self.index(w)?;
+                          self.screens[k].spot(slot, place?).map(|(s, _)| s.drag.clone().unwrap_or_default())
+                      });
+                      let to = match over.as_deref() {
+                          Some("sub:1") => Some(1),
+                          Some("sub:2") => Some(2),
+                          Some("sub:0") | None => Some(0),
+                          _ => None,
+                      };
+                      if let Some(to) = to.filter(|to| *to != self.st.cfg.bar.sub) {
+                          self.set(move |c| c.bar.sub = to);
+                          self.dirty |= topic::ALL;
+                      }
+                  }
+                  let was = std::mem::replace(&mut self.hover, hit);''')
+          sub(I, 'if matches!(slot, Slot::Bar(_)) {\n            let search', '''let list = place.and_then(|p| self.screens[n].spot(slot, p)).and_then(|(s, _)| s.drag.clone());
+                  if let Some(which) = list.as_deref().and_then(|d| d.strip_prefix("sub:")).and_then(|d| d.parse::<u8>().ok()).filter(|d| *d > 0) {
+                      self.set(move |c| (c.bar.sub, c.bar.pinned) = (which, true));
+                      self.dirty |= topic::ALL;
+                      return;
+                  }
+                  if matches!(slot, Slot::Bar(_)) {
+                      let search''')
+          sub(A, 'let renaming = self.st.cfg.bar.start_rename;', 'if self.shown.menu.is_none() {\n            (self.st.cfg.bar.sub, self.st.cfg.bar.pinned) = (0, false);\n        }\n        let renaming = self.st.cfg.bar.start_rename;')
+          replace_all(I, [('scrolled(self.st.cfg.bar.start_scroll, -delta * 3 / 4)', 'scrolled(self.st.cfg.bar.start_scroll, -delta / 2)')])
+          # apps: the growing icon is the highlight, and the line under it stays in view at any size
+          replace_all(B, [
+              ('Act::App(t.id.clone()));\n            s.alt', 'Act::App(t.id.clone()));\n            s.glow = None;\n            s.alt'),
+              ('s.pic = Some(START.into());', 's.pic = Some(START.into());\n        s.glow = None;'),
+              ('ui.spot(a, tr("Search"), 11.0, Act::Toggle(What::Start)).pic = Some("search".into());', 'let s = ui.spot(a, tr("Search"), 11.0, Act::Toggle(What::Start));\n            s.pic = Some("search".into());\n            s.glow = None;'),
+              ('r.cy() - icon / 2.0 - 1.0, icon, icon)', '(r.cy() - icon / 2.0 - 1.0).min(r.bottom() - 6.5 - icon), icon, icon)'),
+          ])
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
