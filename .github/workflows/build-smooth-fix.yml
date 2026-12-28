@@ -2335,6 +2335,20 @@ jobs:
               windows::Devices::Enumeration::DeviceInformation::FindAllAsyncDeviceClass(class).and_then(|search| search.join()).and_then(|found| found.Size()).map_or(true, |count| count > 0)
           }
           ''')
+
+          # the two menu cards with nothing behind them: no blur layer, nothing clipping their corners; Delete in red
+          replace_all('compose/src/glass.rs', [('        self.backdrop.SetIsVisible(!on)?;', '''        if let Some(frost) = &*self.frost.borrow() {
+                      frost.SetOpacity(if on { 0.0 } else { 1.0 })?;
+                  }
+                  self.backdrop.SetIsVisible(!on)?;''')])
+          replace_all('shell/src/surface.rs', [('if cx.st.cfg.bar.full && matches!(self.what, What::Island(_)) { 0.0 }', 'if cx.st.cfg.bar.full && matches!(self.what, What::Island(_)) || cx.st.cfg.bar.sub > 0 && matches!(self.what, What::Menu(crate::state::Menu::StartBox(_))) { 0.0 }')])
+          replace_all(M, [('i(g::CLOSE, "\\u{3}0Delete", delete)', 'bad(g::CLOSE, "\\u{3}0Delete", delete)')])
+          p = 'crates/' + M
+          t = open(p, encoding='utf-8').read()
+          a = t.index("strip_prefix('\\u{3}')")
+          b = t.index('continue;', a)
+          part = t[a:b].replace('ui.p.icon(i.glyph, at, 14.0, c.dim);', 'ui.p.icon(i.glyph, at, 14.0, if i.bad { c.bad } else { c.dim });').replace('ui.text(name, q, 13.0, 400, c.text);', 'ui.text(name, q, 13.0, 400, if i.bad { c.bad } else { c.text });')
+          open(p, 'w', encoding='utf-8', newline='\n').write(t[:a] + part + t[b:])
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
