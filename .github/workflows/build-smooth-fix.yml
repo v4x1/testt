@@ -2024,6 +2024,148 @@ jobs:
           sub(S, 'for line in st.recent[..st.recent.len().min(4)].chunks(2) {', 'let files = if a.h + 126.0 >= 466.0 { st.recent.len().min(4) } else { 0 };\n    for line in st.recent[..files].chunks(2) {')
           sub(S, '    ui.text("Copied lately: click to copy again"', '    // Quick access takes 174; what was copied is shown only if it fits above that.\n    if a.h >= 252.0 {\n    ui.text("Copied lately: click to copy again"')
           sub(S, 'ui.spot(r, &what, 12.0, Act::StashCopy(item.id));\n    }\n', 'ui.spot(r, &what, 12.0, Act::StashCopy(item.id));\n    }\n    }\n')
+
+          # earlier box sizes; steady name highlight; fade pop-up with smooth scrolling; earlier search page
+          p = 'crates/' + S
+          t = open(p, encoding='utf-8').read()
+          def swap(old, new, n=1):
+              global t
+              assert t.count(old) == n, (old, t.count(old))
+              t = t.replace(old, new)
+          swap('let h = if loose(g) { 28.0 + rows_of(g) as f32 * TILE + 8.0 } else { rows_of(g) as f32 * unit(st) - 8.0 };', 'let h = 28.0 + if loose(g) { rows_of(g) as f32 * TILE + 8.0 } else { rows_of(g) as f32 * unit(st) - 8.0 };')
+          t = t.replace('q.y + (q.h - 68.0).clamp(4.0, 24.0) / 2.0, 40.0, 40.0)', 'q.y + 12.0, 40.0, 40.0)').replace('q.bottom() - 24.0, q.w - 10.0, 20.0)', 'q.bottom() - 28.0, q.w - 10.0, 20.0)')
+          a = t.index('            let mut line = head.inset(10.0, 0.0);')
+          b = t.index('            let act = if edit {', a)
+          t = t[:a] + '''            let mut line = head;
+                      let wide = ui.p.measure(title, 13.0, 600) + if loose(g) { 42.0 } else { 20.0 };
+                      let label = line.cut_left(wide.min(line.w)).inset(0.0, 2.0);
+                      ui.text(title, label.inset(10.0, 0.0), 13.0, 600, c.text);
+          ''' + t[b:]
+          swap('rect(label.right() - 24.0, label.y + 6.0, 16.0, 16.0)', 'rect(label.right() - 24.0, label.cy() - 8.0, 16.0, 16.0)')
+          swap('if !edit && st.cfg.bar.show_recent {', 'if !edit && st.cfg.bar.show_recent && st.cfg.bar.start_open == 0 {')
+          swap('if !edit && st.cfg.bar.show_all {', 'if !edit && st.cfg.bar.show_all && st.cfg.bar.start_open == 0 {')
+          swap('(now as i32 + rows).clamp(0, ROWS_LEFT.get() as i32) as usize', '(now as i32 + rows).clamp(0, ROWS_LEFT.get() as i32) as usize // in pixels')
+          a = t.index('fn folder(ui: &mut Ui')
+          b = t.index('/// An app as it looks while editing')
+          t = t[:a] + '''fn folder(ui: &mut Ui, a: Rect, open: usize, p: f32) {
+              const ACROSS: usize = 4;
+              const CELL: f32 = 104.0;
+              let (st, c) = (ui.st, ui.c);
+              let edit = st.cfg.bar.start_edit;
+              let Some(group) = st.cfg.bar.groups.get(open - 1) else { return };
+              let ids = &group.apps;
+              let view = (st.cfg.bar.start_h - 146.0).max(200.0);
+              let total = ids.len().div_ceil(ACROSS).max(1);
+              let seen = total.min(4).min(((view - 66.0) / CELL).max(1.0) as usize);
+              ROWS_LEFT.set((total - seen) * CELL as usize);
+              let to = [st.cfg.bar.start_scroll.min((total - seen) * CELL as usize) as f32, 0.0, 0.0, 0.0];
+              if p <= 0.05 {
+                  SHOWN.with(|m| m.borrow_mut().remove(&90001));
+              }
+              let offset = glide(90001, to, to)[0];
+              let (w, h) = (ACROSS as f32 * CELL + 28.0, 52.0 + seen as f32 * CELL + 12.0);
+              let card = rect(a.x + (a.w - w) / 2.0, a.y + ((view - h) / 2.0).max(0.0), w, h);
+              let behind = rect(a.x, a.y, a.w, view);
+              ui.p.fill(behind, 18.0, smooth_core::color::rgb(0).alpha(0.55 * p));
+              ui.spot(behind, "Close", 18.0, change(|c| c.bar.start_open = 0)).glow = None;
+              ui.p.fill(card, 24.0, c.solid.alpha(p));
+              if group.tint != 0 {
+                  ui.p.fill(card, 24.0, smooth_core::color::rgb(group.tint).alpha(0.18 * p));
+              }
+              ui.spot(card, "Box", 24.0, Act::None).glow = None;
+              ui.text(&group.name, rect(card.x + 20.0, card.y + 10.0, card.w - 40.0, 30.0), 16.0, 600, c.text.alpha(p));
+              let grid = rect(card.x + 14.0, card.y + 52.0, ACROSS as f32 * CELL, seen as f32 * CELL);
+              ui.p.clip(grid);
+              crate::ui::FADE.set(p);
+              for (at, id) in ids.iter().enumerate() {
+                  let r = rect(grid.x + (at % ACROSS) as f32 * CELL, grid.y + (at / ACROSS) as f32 * CELL - offset, CELL, CELL);
+                  if r.bottom() <= grid.y || r.y >= grid.bottom() {
+                      continue;
+                  }
+                  let act = if edit {
+                      let gone = id.clone();
+                      change(move |c| {
+                          if let Some(g) = c.bar.groups.get_mut(open - 1) {
+                              g.apps.retain(|a| *a != gone);
+                          }
+                      })
+                  } else {
+                      Act::Launch(id.clone())
+                  };
+                  let name = st.app_name(id);
+                  if r.cy() > grid.y && r.cy() < grid.bottom() {
+                      ui.spot(r.inset(4.0, 4.0), &name, 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
+                  }
+                  ui.picture(&IconRef::App(id.clone()), rect(r.cx() - 20.0, r.y + 18.0, 40.0, 40.0));
+                  ui.center(&name, rect(r.x + 4.0, r.y + 70.0, r.w - 8.0, 22.0), 12.0, 400, c.text.alpha(p));
+              }
+              crate::ui::FADE.set(1.0);
+              ui.p.unclip();
+              if total > seen {
+                  let track = rect(card.right() - 9.0, grid.y, 4.0, grid.h);
+                  ui.p.fill(track, 2.0, c.track);
+                  let thumb = track.h * seen as f32 / total as f32;
+                  ui.p.fill(rect(track.x, track.y + (track.h - thumb) * offset / ((total - seen) as f32 * CELL), 4.0, thumb), 2.0, c.dim);
+              }
+          }
+
+          ''' + t[b:]
+          t = t[:t.index('/// What the search button shows')] + '''/// What the search button shows before anything is typed.
+          fn search_home(ui: &mut Ui, mut a: Rect) {
+              let (st, c) = (ui.st, ui.c);
+              ui.text("Recent apps", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let row = a.cut_top(TILE);
+              let used: Vec<&String> = st.cfg.bar.recent_apps.iter().filter(|id| st.apps.iter().any(|p| p.id == **id)).take(COLS).collect();
+              if used.is_empty() {
+                  ui.center("Apps you use will appear here", row, 12.0, 400, c.faint);
+              }
+              for (id, r) in used.into_iter().zip(row.columns(COLS, 0.0)) {
+                  tile(ui, r, id);
+              }
+              ui.text(tr("Recent"), a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              for (name, path) in st.recent.iter().take(4) {
+                  let mut r = a.cut_top(44.0).inset(2.0, 2.0);
+                  ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                  r.cut_left(12.0);
+                  ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+                  r.cut_left(10.0);
+                  ui.text(name, r, 12.5, 400, c.text);
+              }
+              ui.text("Quick access", a.cut_top(34.0).inset(14.0, 0.0), 13.0, 600, c.dim);
+              let links = [
+                  ('\\u{E8B7}', "Files", "explorer.exe"), ('\\u{E896}', "Downloads", "shell:Downloads"), ('\\u{E722}', "Snip", "ms-screenclip:"),
+                  ('\\u{E8EF}', "Calculator", "calc.exe"), ('\\u{E70B}', "Notepad", "notepad.exe"), ('\\u{E9D9}', "Tasks", "taskmgr.exe"),
+                  ('\\u{E713}', "Settings", "ms-settings:"), ('\\u{E701}', "Network", "ms-settings:network"), ('\\u{E702}', "Bluetooth", "ms-settings:bluetooth"),
+                  ('\\u{E767}', "Sound", "ms-settings:sound"), ('\\u{E7F4}', "Display", "ms-settings:display"), ('\\u{E74D}', "Recycle Bin", "shell:RecycleBinFolder"),
+              ];
+              for line in links.chunks(6) {
+                  for ((glyph, label, target), r) in line.iter().zip(a.cut_top(70.0).columns(6, 8.0)) {
+                      let q = r.inset(0.0, 4.0);
+                      ui.p.fill(q, 12.0, c.track);
+                      ui.p.icon(*glyph, rect(q.cx() - 12.0, q.y + 8.0, 24.0, 24.0), 20.0, c.accent);
+                      ui.center(label, rect(q.x, q.bottom() - 24.0, q.w, 18.0), 11.0, 400, c.text);
+                      ui.spot(q, label, 12.0, Act::Url((*target).into()));
+                  }
+              }
+          }
+          '''
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          # pictures can be faded
+          U = 'shell/src/ui.rs'
+          sub(U, 'Some(b) => self.p.image_fit(&b, r, 1.0),', 'Some(b) => self.p.image_fit(&b, r, FADE.get()),')
+          with open('crates/' + U, 'a', encoding='utf-8', newline='\n') as out:
+              out.write('\nthread_local!(pub static FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });\n')
+          # the wheel moves the pop-up by distance, not by whole rows
+          p = 'crates/' + I
+          t = open(p, encoding='utf-8').read()
+          a = t.index('            self.turned += delta;\n            let steps = self.turned / 120;\n            if steps != 0 {\n                self.turned -= steps * 120;\n                let row')
+          b = t.index('            return;\n        }', a)
+          t = t[:a] + '''            let to = crate::views::start::scrolled(self.st.cfg.bar.start_scroll, -delta * 3 / 4);
+                      self.set(move |c| c.bar.start_scroll = to);
+          ''' + t[b:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          # the Windows mark stays still when it was the search button that opened the panel
+          sub('shell/src/surface.rs', 'pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {\n', 'pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {\n        let on = on && !cx.st.cfg.bar.search_mode;\n')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
