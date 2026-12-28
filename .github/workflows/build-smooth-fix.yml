@@ -2277,6 +2277,64 @@ jobs:
               ('ui.spot(a, tr("Search"), 11.0, Act::Toggle(What::Start)).pic = Some("search".into());', 'let s = ui.spot(a, tr("Search"), 11.0, Act::Toggle(What::Start));\n            s.pic = Some("search".into());\n            s.glow = None;'),
               ('r.cy() - icon / 2.0 - 1.0, icon, icon)', '(r.cy() - icon / 2.0 - 1.0).min(r.bottom() - 6.5 - icon), icon, icon)'),
           ])
+
+          # two separate menu cards, a better close button, red Quit, maximised windows, games, camera and microphone
+          def redraw(path, a, b, new):
+              p = 'crates/' + path
+              t = open(p, encoding='utf-8').read()
+              i = t.index(a)
+              j = t.index(b, i)
+              open(p, 'w', encoding='utf-8', newline='\n').write(t[:i] + new + t[j:])
+          redraw(M, 'pub fn draw(ui: &mut Ui, m: &Menu) {', 'fn lines(ui: &mut Ui', '''/// Where the second list starts: level with the row that opened it.
+          fn level(st: &State) -> f32 {
+              ROW * f32::from(st.cfg.bar.sub)
+          }
+          fn tall_of(v: &[Option<Item>]) -> f32 {
+              v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0
+          }
+
+          pub fn draw(ui: &mut Ui, m: &Menu) {
+              let area = ui.p.area();
+              let list = items(ui.st, ui.ctx.monitor, m);
+              let Some(next) = beside(ui.st, m) else {
+                  return lines(ui, area.inset(7.0, 7.0), list);
+              };
+              // Each list on a card of its own, as tall as its rows and no taller.
+              let second = items(ui.st, ui.ctx.monitor, &next);
+              let wide = area.w - BESIDE;
+              let left = rect(area.x, area.y, wide - 3.0, tall_of(&list));
+              let right = rect(area.x + wide + 3.0, area.y + level(ui.st), BESIDE - 3.0, tall_of(&second));
+              let c = ui.c;
+              for card in [left, right] {
+                  ui.p.fill(card, 14.0, c.line);
+                  ui.p.fill(card.inset(1.0, 1.0), 13.0, c.solid);
+              }
+              lines(ui, left.inset(7.0, 7.0), list);
+              lines(ui, right.inset(7.0, 7.0), second);
+          }
+          ''')
+          replace_all(M, [('Some(next) => (w.ceil() + 68.0 + BESIDE, tall(&v).max(tall(&items(st, ctx.monitor, &next)))),', 'Some(next) => (w.ceil() + 68.0 + BESIDE, tall(&v).max(level(st) + tall(&items(st, ctx.monitor, &next)))),'),
+              ('i(g::CLOSE, tr("Quit"), Act::Quit),', 'bad(g::CLOSE, tr("Quit"), Act::Quit),')])
+          sub('shell/src/surface.rs', 'pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {\n', 'pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {\n        if matches!(what, What::Menu(_)) {\n            // With two lists open, each draws its own card instead of one shared sheet.\n            self.glass.bare(matches!(what, What::Menu(crate::state::Menu::StartBox(_))) && cx.st.cfg.bar.sub > 0)?;\n        }\n')
+          replace_all(S, [('''    ui.p.fill(close, 15.0, c.track.alpha(c.track.a * p));
+              ui.center("\\u{00d7}", close, 17.0, 600, c.text.alpha(p));
+              ui.spot(close, "Close", 15.0,''', '''    ui.p.fill(close, 9.0, c.dim.alpha(0.45 * p));
+              ui.p.fill(close.inset(1.0, 1.0), 8.0, c.solid.alpha(p));
+              ui.p.icon('\\u{E8BB}', close.center(14.0, 14.0), 11.0, c.text.alpha(p));
+              ui.spot(close, "Close", 9.0,''')])
+          # restoring as before, so a maximised window comes back maximised
+          sub('platform/src/wins.rs', 'if IsIconic(w).as_bool() {\n            let _ = ShowWindowAsync(w, SW_RESTORE);', 'if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {')
+          # keep the bar's keys during games, so Start opens there too
+          sub(A, 'let game = self.st.cfg.games.step_aside && ', 'let game = false && self.st.cfg.games.step_aside && ')
+          # show camera or microphone use only on a computer that has one
+          sub('platform/src/privacy.rs', 'let now = InUse { microphone: using("microphone"), camera: using("webcam") };', 'let mut now = InUse { microphone: using("microphone"), camera: using("webcam") };\n            use windows::Devices::Enumeration::DeviceClass;\n            if !now.microphone.is_empty() && !present(DeviceClass::AudioCapture) {\n                now.microphone.clear();\n            }\n            if !now.camera.is_empty() && !present(DeviceClass::VideoCapture) {\n                now.camera.clear();\n            }')
+          with open('crates/platform/src/privacy.rs', 'a', encoding='utf-8', newline='\n') as out:
+              out.write('''
+          /// Whether such a device is there. If Windows cannot say, take it that it is.
+          fn present(class: windows::Devices::Enumeration::DeviceClass) -> bool {
+              windows::Devices::Enumeration::DeviceInformation::FindAllAsyncDeviceClass(class).and_then(|search| search.join()).and_then(|found| found.Size()).map_or(true, |count| count > 0)
+          }
+          ''')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
