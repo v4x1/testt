@@ -1,4 +1,4 @@
-name: Try their widgets
+name: Their widgets with a full bar
 on: workflow_dispatch
 permissions:
   contents: read
@@ -10,10 +10,20 @@ jobs:
         with:
           repository: rafatahmed210907/desktopsoftware-claude
           ref: 018108430590a5223324e38011dcb96cba0fdbd2
+      - name: No bubbles on the bar while the glass behind it is always on
+        shell: python
+        run: |
+          p = 'vendor/smooth/crates/shell/src/overlay.rs'
+          s = open(p, encoding='utf-8').read()
+          old = 'let bare = st.cfg.bar.group_of(*i).is_some() && matches!(what, What::Island(_));'
+          new = ('let flat = st.cfg.bar.shelf == smooth_core::config::Shelf::Always && r.h <= layout::STRIP;\n'
+                 '            let bare = (flat || st.cfg.bar.group_of(*i).is_some()) && matches!(what, What::Island(_));')
+          assert s.count(old) == 1
+          open(p, 'w', encoding='utf-8', newline='\n').write(s.replace(old, new))
       - run: cargo build --release --locked -p smooth-shell
         working-directory: vendor/smooth
       - uses: actions/upload-artifact@v4
         with:
-          name: their-widgets
+          name: their-widgets-full-bar
           path: vendor/smooth/target/release/smooth.exe
           if-no-files-found: error
