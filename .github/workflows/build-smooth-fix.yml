@@ -2349,6 +2349,51 @@ jobs:
           b = t.index('continue;', a)
           part = t[a:b].replace('ui.p.icon(i.glyph, at, 14.0, c.dim);', 'ui.p.icon(i.glyph, at, 14.0, if i.bad { c.bad } else { c.dim });').replace('ui.text(name, q, 13.0, 400, c.text);', 'ui.text(name, q, 13.0, 400, if i.bad { c.bad } else { c.text });')
           open(p, 'w', encoding='utf-8', newline='\n').write(t[:a] + part + t[b:])
+
+          # the box menu keeps one width, so nothing stretches or shrinks as the second list comes and goes
+          p = 'crates/' + M
+          t = open(p, encoding='utf-8').read()
+          a = t.index('    let Some(next) = beside(ui.st, m) else {')
+          b = t.index('fn lines(ui: &mut Ui', a)
+          t = t[:a] + '''    if !matches!(m, Menu::StartBox(_)) {
+                  return lines(ui, area.inset(7.0, 7.0), list);
+              }
+              // Room for the second list is always there, unseen: a click in it closes the menu like any choice.
+              ui.spot(area, "", 0.0, Act::None).glow = None;
+              let c = ui.c;
+              let wide = area.w - BESIDE;
+              let card = |ui: &mut Ui, r: smooth_core::Rect| {
+                  ui.p.fill(r, 14.0, c.line);
+                  ui.p.fill(r.inset(1.0, 1.0), 13.0, c.solid);
+              };
+              let left = rect(area.x, area.y, wide - 3.0, tall_of(&list));
+              card(ui, left);
+              lines(ui, left.inset(7.0, 7.0), list);
+              if let Some(next) = beside(ui.st, m) {
+                  let second = items(ui.st, ui.ctx.monitor, &next);
+                  let right = rect(area.x + wide + 3.0, area.y + level(ui.st), BESIDE - 3.0, tall_of(&second));
+                  card(ui, right);
+                  lines(ui, right.inset(7.0, 7.0), second);
+              }
+          }
+          ''' + t[b:]
+          a = t.index('    match beside(st, m) {\n        Some(next) =>')
+          b = t.index('\n}', t.index('None => (w.ceil() + 68.0, tall(&v)),', a))
+          t = t[:a] + '''    let Menu::StartBox(at) = m else {
+                  return (w.ceil() + 68.0, tall(&v));
+              };
+              // Tall enough for whichever second list is longest, each starting level with its row.
+              let colours = ROW + tall(&items(st, ctx.monitor, &Menu::StartColors(*at)));
+              let sizes = ROW * 2.0 + tall(&items(st, ctx.monitor, &Menu::StartSize(*at)));
+              (w.ceil() + 68.0 + BESIDE, tall(&v).max(colours).max(sizes))''' + t[b:]
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          replace_all('shell/src/surface.rs', [
+              ('self.glass.bare(matches!(what, What::Menu(crate::state::Menu::StartBox(_))) && cx.st.cfg.bar.sub > 0)?;', 'self.glass.bare(matches!(what, What::Menu(crate::state::Menu::StartBox(_))))?;'),
+              ('|| cx.st.cfg.bar.sub > 0 && matches!(self.what, What::Menu(crate::state::Menu::StartBox(_))) { 0.0 }', '|| matches!(self.what, What::Menu(crate::state::Menu::StartBox(_))) { 0.0 }'),
+          ])
+          # the close button: the same soft white as the "+" tile
+          replace_all(S, [('''    ui.p.fill(close, 9.0, c.dim.alpha(0.45 * p));
+              ui.p.fill(close.inset(1.0, 1.0), 8.0, c.solid.alpha(p));''', '''    ui.p.fill(close, 9.0, c.track.alpha(c.track.a * p));''')])
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
