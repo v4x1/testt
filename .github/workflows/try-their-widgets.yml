@@ -1,0 +1,19 @@
+name: Try their widgets
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: rafatahmed210907/desktopsoftware-claude
+          ref: 018108430590a5223324e38011dcb96cba0fdbd2
+      - run: cargo build --release --locked -p smooth-shell
+        working-directory: vendor/smooth
+      - uses: actions/upload-artifact@v4
+        with:
+          name: their-widgets
+          path: vendor/smooth/target/release/smooth.exe
+          if-no-files-found: error
