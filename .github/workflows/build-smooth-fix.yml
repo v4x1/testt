@@ -2394,6 +2394,116 @@ jobs:
           # the close button: the same soft white as the "+" tile
           replace_all(S, [('''    ui.p.fill(close, 9.0, c.dim.alpha(0.45 * p));
               ui.p.fill(close.inset(1.0, 1.0), 8.0, c.solid.alpha(p));''', '''    ui.p.fill(close, 9.0, c.track.alpha(c.track.a * p));''')])
+
+          # panels fly out of the button that opened them and back into it, as in the other version (300 ms out, 240 ms back)
+          sub('motion/src/lib.rs', '    pub fn popover(&self) -> Duration {', '''    pub fn closing(&self) -> Duration {
+                  self.time(240.0)
+              }
+              pub fn opening(&self) -> Duration {
+                  self.time(300.0)
+              }
+              pub fn popover(&self) -> Duration {''')
+          sub(G, '    pub fn pop_in(', '''    /// Grows out of `home`: fast at first, and a long soft landing.
+              pub fn unfold(&self, home: Home, time: Duration) -> Result<()> {
+                  self.show()?;
+                  if time.is_zero() {
+                      return Ok(());
+                  }
+                  self.root.SetCenterPoint(Vector3 { X: home.at.0, Y: home.at.1, Z: 0.0 })?;
+                  let ease = self.gfx.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.12, Y: 0.9 }, Vector2 { X: 0.2, Y: 1.0 })?;
+                  self.run(&SIDES, Some(home.small), 0.0, 1.0, 1.0, &ease, time)?;
+                  self.run(&[h!("Opacity")], Some(0.0), 0.0, 1.0, 0.3, &ease, time)
+              }
+
+              /// Shrinks back into `home`: sets out gently and gets faster.
+              pub fn stow(&self, home: Home, time: Duration) -> Result<()> {
+                  if time.is_zero() || !self.visible() {
+                      return self.hide();
+                  }
+                  self.visible.set(false);
+                  self.fade_until.set(Some(Instant::now() + time));
+                  self.root.SetCenterPoint(Vector3 { X: home.at.0, Y: home.at.1, Z: 0.0 })?;
+                  let ease = self.gfx.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.45, Y: 0.05 }, Vector2 { X: 0.8, Y: 0.55 })?;
+                  self.run(&SIDES, None, 0.0, home.small, 1.0, &ease, time)?;
+                  self.run(&[h!("Opacity")], None, 0.7, 0.0, 1.0, &ease, time)
+              }
+
+              #[allow(clippy::too_many_arguments)]
+              fn run(&self, names: &[&HSTRING], from: Option<f32>, out: f32, to: f32, there: f32, ease: &CubicBezierEasingFunction, time: Duration) -> Result<()> {
+                  let a = self.gfx.compositor.CreateScalarKeyFrameAnimation()?;
+                  match from {
+                      Some(f) => a.InsertKeyFrame(out, f)?,
+                      None => a.InsertExpressionKeyFrame(out, h!("this.StartingValue"))?,
+                  }
+                  a.InsertKeyFrameWithEasingFunction(there, to, ease)?;
+                  if there < 1.0 {
+                      a.InsertKeyFrame(1.0, to)?;
+                  }
+                  a.SetDuration(span(time))?;
+                  names.iter().try_for_each(|n| self.root.StartAnimation(*n, &a))
+              }
+
+              pub fn pop_in(''')
+          with open('crates/compose/src/glass.rs', 'a', encoding='utf-8', newline='\n') as out:
+              out.write('''
+          /// Where something comes from and goes back to: the point that stays while it shrinks, and how small it gets.
+          #[derive(Clone, Copy, Debug, PartialEq)]
+          pub struct Home {
+              pub at: (f32, f32),
+              pub small: f32,
+          }
+          impl Home {
+              /// `panel` shrinks until it fits into `from`, and its middle ends up on that.
+              pub fn new(panel: Rect, from: Rect) -> Home {
+                  let small = (from.w.min(from.h * 1.6) / panel.w.max(1.0)).clamp(0.04, 0.6);
+                  let stays = |from: f32, own: f32| (from - small * own) / (1.0 - small);
+                  Home { at: (stays(from.cx(), panel.cx()), stays(from.cy(), panel.cy())), small }
+              }
+          }
+          ''')
+          p = 'crates/shell/src/overlay.rs'
+          t = open(p, encoding='utf-8').read()
+          old = '        for (slot, want, anchor) in slots {\n'
+          assert t.count(old) == 1
+          t = t.replace(old, '        for (nth, (slot, want, anchor)) in slots.into_iter().enumerate() {\n')
+          old = 's.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;'
+          assert t.count(old) == 1
+          t = t.replace(old, '''match &p.what {
+                                  What::Menu(_) | What::Tip(_) | What::Switcher => s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?,
+                                  // Out of the button that was clicked, if one just was.
+                                  _ => {
+                                      let from = PRESSED.get().filter(|(at, _)| at.elapsed().as_millis() < 1000).map_or(p.from, |(_, from)| from);
+                                      let mut homes = HOMES.get();
+                                      homes[nth] = Some(from);
+                                      HOMES.set(homes);
+                                      s.glass.unfold(home(r, from, self.scale), motion.opening())?;
+                                  }
+                              }''')
+          old = 's.glass.pop_out(motion.popover().mul_f32(0.8))?;'
+          assert t.count(old) == 1
+          t = t.replace(old, '''let mut homes = HOMES.get();
+                              match homes[nth].take() {
+                                  Some(from) if !matches!(s.what, What::Menu(_) | What::Tip(_) | What::Switcher) => s.glass.stow(home(s.rect, from, self.scale), motion.closing())?,
+                                  _ => s.glass.pop_out(motion.popover().mul_f32(0.8))?,
+                              }
+                              HOMES.set(homes);''')
+          t += '''
+          thread_local!(static PRESSED: std::cell::Cell<Option<(std::time::Instant, Rect)>> = const { std::cell::Cell::new(None) });
+          thread_local!(static HOMES: std::cell::Cell<[Option<Rect>; 4]> = const { std::cell::Cell::new([None; 4]) });
+
+          /// Remembers which button was just clicked.
+          pub fn pressed(from: Rect) {
+              PRESSED.set(Some((std::time::Instant::now(), from)));
+          }
+
+          fn home(panel: Rect, from: Rect, scale: f32) -> smooth_compose::glass::Home {
+              let px = |r: Rect| rect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+              smooth_compose::glass::Home::new(px(panel), px(from))
+          }
+          '''
+          open(p, 'w', encoding='utf-8', newline='\n').write(t)
+          sub('shell/src/acts.rs', 'Act::Open(w) => {\n                let from', 'Act::Open(w) => {\n                crate::overlay::pressed(at.from);\n                let from')
+          sub('shell/src/acts.rs', 'Act::Toggle(w) => {\n', 'Act::Toggle(w) => {\n                crate::overlay::pressed(at.from);\n')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
