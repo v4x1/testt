@@ -2511,6 +2511,112 @@ jobs:
           sub('shell/src/acts.rs', 'let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() ||', 'let from = (panel_owner(&w).is_some() ||')
           sub(A, 'What::Start if self.st.cfg.bar.floating_panels => Island::Apps,', 'What::Start => Island::Apps,')
           sub(A, 'if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {', 'if crate::overlay::panel_owner(&what).is_none() {')
+      - name: Add the Glass File Explorer switch
+        shell: bash
+        run: |
+          cat > glass.patch <<'GLASS_END'
+          diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
+          index 5f62dcd..1d8c19e 100644
+          --- a/crates/core/src/config.rs
+          +++ b/crates/core/src/config.rs
+          @@ -192,6 +192,7 @@ pub struct Bar {
+               pub recent_apps: Vec<String>,
+               pub removed: Vec<Group>,
+               pub full: bool,
+          +    pub explorer_glass: bool,
+               pub pill_auto: bool,
+               pub no_shadow: bool,
+               pub start_open: usize,
+          @@ -345,6 +346,7 @@ impl Default for Bar {
+               fn default() -> Self {
+                   use Island::*;
+                   Self {
+          +            explorer_glass: false,
+                       edge: Edge::Bottom,
+                       order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+                       all_screens: true,
+          diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
+          index fbb4eab..f854116 100644
+          --- a/crates/shell/src/app.rs
+          +++ b/crates/shell/src/app.rs
+          @@ -1975,6 +1975,9 @@ impl App {
+                   }
+                   self.unsaved.config = true;
+                   self.after(Tick::Save, 400);
+          +        if was.bar.explorer_glass != now.bar.explorer_glass {
+          +            crate::explorer_glass::set(now.bar.explorer_glass);
+          +        }
+                   if was.bar.no_shadow != now.bar.no_shadow || was.bar.full != now.bar.full || was.bar.search_button != now.bar.search_button {
+                       self.after(Tick::Restyle, 25);
+                   }
+          diff --git a/crates/shell/src/explorer_glass.rs b/crates/shell/src/explorer_glass.rs
+          new file mode 100644
+          index 0000000..7f0f134
+          --- /dev/null
+          +++ b/crates/shell/src/explorer_glass.rs
+          @@ -0,0 +1,30 @@
+          +//! File Explorer as glass, by ExplorerBlurMica 2.0.1 (github.com/Maplespe/ExplorerBlurMica, LGPL-3.0),
+          +//! which Explorer loads once it is registered. Windows asks for permission on every switch.
+          +use windows::core::{w, HSTRING};
+          +use windows::Win32::UI::Shell::ShellExecuteW;
+          +use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+          +
+          +const DLL: &[u8] = include_bytes!("../assets/ebm/ExplorerBlurMica.dll");
+          +const CONFIG: &[u8] = include_bytes!("../assets/ebm/config.ini");
+          +
+          +pub fn set(on: bool) {
+          +    let from = std::env::temp_dir().join("SmoothGlass");
+          +    // Program Files, so that nothing without permission can swap what Explorer loads.
+          +    let to = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into())).join("SmoothGlass");
+          +    let dll = to.join("ExplorerBlurMica.dll");
+          +    let args = if on {
+          +        let wrote = std::fs::create_dir_all(&from)
+          +            .and_then(|_| std::fs::write(from.join("ExplorerBlurMica.dll"), DLL))
+          +            .and_then(|_| std::fs::write(from.join("config.ini"), CONFIG));
+          +        if wrote.is_err() {
+          +            return;
+          +        }
+          +        // A DLL that Explorer still holds cannot be copied over; it is the same one, so registering goes on.
+          +        format!("/c mkdir \"{t}\" & copy /y \"{f}\\*\" \"{t}\" & regsvr32 /s \"{d}\"", t = to.display(), f = from.display(), d = dll.display())
+          +    } else {
+          +        format!("/c regsvr32 /s /u \"{}\"", dll.display())
+          +    };
+          +    unsafe {
+          +        ShellExecuteW(None, w!("runas"), w!("cmd.exe"), &HSTRING::from(args), None, SW_HIDE);
+          +    }
+          +}
+          diff --git a/crates/shell/src/main.rs b/crates/shell/src/main.rs
+          index 1c9514d..1a15794 100644
+          --- a/crates/shell/src/main.rs
+          +++ b/crates/shell/src/main.rs
+          @@ -1,4 +1,5 @@
+           #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+          +mod explorer_glass;
+           mod acts;
+           mod app;
+           mod clips;
+          diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
+          index 339a942..b1bb659 100644
+          --- a/crates/shell/src/views/settings.rs
+          +++ b/crates/shell/src/views/settings.rs
+          @@ -226,6 +226,7 @@ fn rows(l: &mut List, p: Page) {
+                   Page::Bar => {
+           l.section(tr("Bar style"));
+           l.pick(tr("Bar style"), tr("Each style shows its own options"), picks!(cfg.bar.full, bar.full; tr("Bubbles") => false, tr("Full bar") => true));
+          +l.toggle(tr("Glass File Explorer"), tr("Blurred File Explorer. Asks for administrator permission; reopen Explorer after"), cfg.bar.explorer_glass, |c| c.bar.explorer_glass = !c.bar.explorer_glass);
+           l.toggle(tr("Search button"), tr("A magnifying glass beside the Start button"), cfg.bar.search_button, |c| c.bar.search_button ^= true);
+                       l.section(tr("Position"));
+                       l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+          GLASS_END
+          git apply --recount --whitespace=nowarn glass.patch
+      - name: Get ExplorerBlurMica 2.0.1
+        shell: bash
+        run: |
+          curl -fsSL -o ebm.zip https://github.com/Maplespe/ExplorerBlurMica/releases/download/2.0.1/Release_x64.zip
+          mkdir -p crates/shell/assets/ebm
+          unzip -j ebm.zip '*ExplorerBlurMica.dll' -d crates/shell/assets/ebm
+          echo "f0fb61e3abd19eee67ba486045da823a62f6b7e99ff4c51375bc280246fa49a5  crates/shell/assets/ebm/ExplorerBlurMica.dll" | sha256sum -c
+          printf '%s\n' '[config]' effect=1 clearAddress=true clearBarBg=true clearWinUIBg=true showLine=true '[light]' r=255 g=255 b=255 a=200 '[dark]' r=0 g=0 b=0 a=120 > crates/shell/assets/ebm/config.ini
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
