@@ -2504,6 +2504,13 @@ jobs:
           open(p, 'w', encoding='utf-8', newline='\n').write(t)
           sub('shell/src/acts.rs', 'Act::Open(w) => {\n                let from', 'Act::Open(w) => {\n                crate::overlay::pressed(at.from);\n                let from')
           sub('shell/src/acts.rs', 'Act::Toggle(w) => {\n', 'Act::Toggle(w) => {\n                crate::overlay::pressed(at.from);\n')
+
+          # every panel sits above the button that opens it, by click or by keyboard, in any alignment
+          sub(O, 'if st.cfg.bar.floating_panels || st.cfg.bar.full ||', 'if true || st.cfg.bar.floating_panels || st.cfg.bar.full ||')
+          sub(O, 'w if st.cfg.bar.floating_panels && panel_owner(w).is_some() =>', 'w if panel_owner(w).is_some() =>')
+          sub('shell/src/acts.rs', 'let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() ||', 'let from = (panel_owner(&w).is_some() ||')
+          sub(A, 'What::Start if self.st.cfg.bar.floating_panels => Island::Apps,', 'What::Start => Island::Apps,')
+          sub(A, 'if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {', 'if crate::overlay::panel_owner(&what).is_none() {')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
