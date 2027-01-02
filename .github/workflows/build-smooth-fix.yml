@@ -2511,112 +2511,209 @@ jobs:
           sub('shell/src/acts.rs', 'let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() ||', 'let from = (panel_owner(&w).is_some() ||')
           sub(A, 'What::Start if self.st.cfg.bar.floating_panels => Island::Apps,', 'What::Start => Island::Apps,')
           sub(A, 'if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {', 'if crate::overlay::panel_owner(&what).is_none() {')
-      - name: Add the Glass File Explorer switch
-        shell: bash
-        run: |
-          cat > glass.patch <<'GLASS_END'
-          diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
-          index 5f62dcd..1d8c19e 100644
-          --- a/crates/core/src/config.rs
-          +++ b/crates/core/src/config.rs
-          @@ -192,6 +192,7 @@ pub struct Bar {
-               pub recent_apps: Vec<String>,
-               pub removed: Vec<Group>,
-               pub full: bool,
-          +    pub explorer_glass: bool,
-               pub pill_auto: bool,
-               pub no_shadow: bool,
-               pub start_open: usize,
-          @@ -345,6 +346,7 @@ impl Default for Bar {
-               fn default() -> Self {
-                   use Island::*;
-                   Self {
-          +            explorer_glass: false,
-                       edge: Edge::Bottom,
-                       order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
-                       all_screens: true,
-          diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-          index fbb4eab..f854116 100644
-          --- a/crates/shell/src/app.rs
-          +++ b/crates/shell/src/app.rs
-          @@ -1975,6 +1975,9 @@ impl App {
-                   }
-                   self.unsaved.config = true;
-                   self.after(Tick::Save, 400);
-          +        if was.bar.explorer_glass != now.bar.explorer_glass {
-          +            crate::explorer_glass::set(now.bar.explorer_glass);
-          +        }
-                   if was.bar.no_shadow != now.bar.no_shadow || was.bar.full != now.bar.full || was.bar.search_button != now.bar.search_button {
-                       self.after(Tick::Restyle, 25);
-                   }
-          diff --git a/crates/shell/src/explorer_glass.rs b/crates/shell/src/explorer_glass.rs
-          new file mode 100644
-          index 0000000..7f0f134
-          --- /dev/null
-          +++ b/crates/shell/src/explorer_glass.rs
-          @@ -0,0 +1,30 @@
-          +//! File Explorer as glass, by ExplorerBlurMica 2.0.1 (github.com/Maplespe/ExplorerBlurMica, LGPL-3.0),
-          +//! which Explorer loads once it is registered. Windows asks for permission on every switch.
-          +use windows::core::{w, HSTRING};
-          +use windows::Win32::UI::Shell::ShellExecuteW;
-          +use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-          +
-          +const DLL: &[u8] = include_bytes!("../assets/ebm/ExplorerBlurMica.dll");
-          +const CONFIG: &[u8] = include_bytes!("../assets/ebm/config.ini");
-          +
-          +pub fn set(on: bool) {
-          +    let from = std::env::temp_dir().join("SmoothGlass");
-          +    // Program Files, so that nothing without permission can swap what Explorer loads.
-          +    let to = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into())).join("SmoothGlass");
-          +    let dll = to.join("ExplorerBlurMica.dll");
-          +    let args = if on {
-          +        let wrote = std::fs::create_dir_all(&from)
-          +            .and_then(|_| std::fs::write(from.join("ExplorerBlurMica.dll"), DLL))
-          +            .and_then(|_| std::fs::write(from.join("config.ini"), CONFIG));
-          +        if wrote.is_err() {
-          +            return;
-          +        }
-          +        // A DLL that Explorer still holds cannot be copied over; it is the same one, so registering goes on.
-          +        format!("/c mkdir \"{t}\" & copy /y \"{f}\\*\" \"{t}\" & regsvr32 /s \"{d}\"", t = to.display(), f = from.display(), d = dll.display())
-          +    } else {
-          +        format!("/c regsvr32 /s /u \"{}\"", dll.display())
-          +    };
-          +    unsafe {
-          +        ShellExecuteW(None, w!("runas"), w!("cmd.exe"), &HSTRING::from(args), None, SW_HIDE);
-          +    }
-          +}
-          diff --git a/crates/shell/src/main.rs b/crates/shell/src/main.rs
-          index 1c9514d..1a15794 100644
-          --- a/crates/shell/src/main.rs
-          +++ b/crates/shell/src/main.rs
-          @@ -1,4 +1,5 @@
-           #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-          +mod explorer_glass;
-           mod acts;
-           mod app;
-           mod clips;
-          diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-          index 339a942..b1bb659 100644
-          --- a/crates/shell/src/views/settings.rs
-          +++ b/crates/shell/src/views/settings.rs
-          @@ -226,6 +226,7 @@ fn rows(l: &mut List, p: Page) {
-                   Page::Bar => {
-           l.section(tr("Bar style"));
-           l.pick(tr("Bar style"), tr("Each style shows its own options"), picks!(cfg.bar.full, bar.full; tr("Bubbles") => false, tr("Full bar") => true));
-          +l.toggle(tr("Glass File Explorer"), tr("Blurred File Explorer. Asks for administrator permission; reopen Explorer after"), cfg.bar.explorer_glass, |c| c.bar.explorer_glass = !c.bar.explorer_glass);
-           l.toggle(tr("Search button"), tr("A magnifying glass beside the Start button"), cfg.bar.search_button, |c| c.bar.search_button ^= true);
-                       l.section(tr("Position"));
-                       l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-          GLASS_END
-          git apply --recount --whitespace=nowarn glass.patch
-      - name: Get ExplorerBlurMica 2.0.1
-        shell: bash
-        run: |
-          curl -fsSL -o ebm.zip https://github.com/Maplespe/ExplorerBlurMica/releases/download/2.0.1/Release_x64.zip
-          mkdir -p crates/shell/assets/ebm
-          unzip -j ebm.zip '*ExplorerBlurMica.dll' -d crates/shell/assets/ebm
-          echo "f0fb61e3abd19eee67ba486045da823a62f6b7e99ff4c51375bc280246fa49a5  crates/shell/assets/ebm/ExplorerBlurMica.dll" | sha256sum -c
-          printf '%s\n' '[config]' effect=1 clearAddress=true clearBarBg=true clearWinUIBg=true showLine=true '[light]' r=255 g=255 b=255 a=200 '[dark]' r=0 g=0 b=0 a=120 > crates/shell/assets/ebm/config.ini
+
+          # glass for File Explorer
+          with open('crates/platform/src/frost.rs', 'w', encoding='utf-8', newline='\n') as out:
+              out.write(r'''//! Glass for File Explorer: its windows are made a little see-through, and a blurred sheet follows behind each one.
+          //! Nothing is loaded into Explorer, and every window is put back when this is switched off or Smooth quits.
+          use std::collections::HashMap;
+          use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+          use std::time::Duration;
+          use windows::core::*;
+          use windows::Win32::Foundation::*;
+          use windows::Win32::Graphics::Dwm::*;
+          use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+          use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+          use windows::Win32::UI::Controls::MARGINS;
+          use windows::Win32::UI::WindowsAndMessaging::*;
+
+          static ON: AtomicBool = AtomicBool::new(false);
+          static DARK: AtomicBool = AtomicBool::new(true);
+          /// 0 blurry, 1 glassy, 2 Mica, 3 Mica Alt.
+          static KIND: AtomicU8 = AtomicU8::new(0);
+          static QUIT: AtomicBool = AtomicBool::new(false);
+          static CLEAN: AtomicBool = AtomicBool::new(true);
+
+          /// How solid an Explorer window stays, out of 255, for each material.
+          const COVER: [u8; 4] = [222, 198, 214, 214];
+          const MARK: PCWSTR = w!("SmoothFrost");
+          const SHEET: PCWSTR = w!("SmoothFrostSheet");
+
+          /// Says whether there is to be glass; starts the thread that tends it the first time it is wanted.
+          pub fn set(on: bool, dark: bool, kind: u8) {
+              KIND.store(kind.min(3), SeqCst);
+              static STARTED: AtomicBool = AtomicBool::new(false);
+              ON.store(on, SeqCst);
+              DARK.store(dark, SeqCst);
+              // Also started once when off, to put back anything an earlier run left see-through.
+              if !STARTED.swap(true, SeqCst) {
+                  std::thread::spawn(tend);
+              }
+          }
+
+          /// Puts every window back before the program ends.
+          pub fn stop() {
+              QUIT.store(true, SeqCst);
+              for _ in 0..50 {
+                  if CLEAN.load(SeqCst) {
+                      break;
+                  }
+                  std::thread::sleep(Duration::from_millis(10));
+              }
+          }
+
+          unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+              unsafe {
+                  // The sheet always looks active, or Windows would paint it a flat colour.
+                  if message == WM_NCACTIVATE {
+                      return DefWindowProcW(h, message, WPARAM(1), l);
+                  }
+                  DefWindowProcW(h, message, w, l)
+              }
+          }
+
+          unsafe extern "system" fn gather(h: HWND, l: LPARAM) -> BOOL {
+              unsafe {
+                  let mut class = [0u16; 32];
+                  let n = GetClassNameW(h, &mut class) as usize;
+                  if String::from_utf16_lossy(&class[..n.min(32)]) == "CabinetWClass" {
+                      (*(l.0 as *mut Vec<HWND>)).push(h);
+                  }
+                  true.into()
+              }
+          }
+
+          unsafe fn attribute<T>(h: HWND, which: DWMWINDOWATTRIBUTE, value: T) {
+              unsafe {
+                  let _ = DwmSetWindowAttribute(h, which, &value as *const T as *const _, std::mem::size_of::<T>() as u32);
+              }
+          }
+
+          unsafe fn sheet(dark: bool, kind: u8) -> Option<HWND> {
+              unsafe {
+                  let module = GetModuleHandleW(None).ok()?;
+                  let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, SHEET, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None).ok()?;
+                  let _ = DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+                  attribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL::from(dark));
+                  attribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+                  let material = match kind {
+                      2 => DWMSBT_MAINWINDOW,
+                      3 => DWMSBT_TABBEDWINDOW,
+                      _ => DWMSBT_TRANSIENTWINDOW,
+                  };
+                  attribute(h, DWMWA_SYSTEMBACKDROP_TYPE, material);
+                  SendMessageW(h, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+                  Some(h)
+              }
+          }
+
+          unsafe fn give_back(h: HWND) {
+              unsafe {
+                  if !GetPropW(h, MARK).is_invalid() {
+                      let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+                      SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+                      let _ = RemovePropW(h, MARK);
+                  }
+              }
+          }
+
+          fn tend() {
+              unsafe {
+                  let Ok(module) = GetModuleHandleW(None) else { return };
+                  let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: SHEET, hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
+                  RegisterClassW(&class);
+                  // Explorer window to its sheet.
+                  let mut sheets: HashMap<isize, (HWND, (bool, u8))> = HashMap::new();
+                  loop {
+                      let mut message = MSG::default();
+                      while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                          DispatchMessageW(&message);
+                      }
+                      let (on, dark) = (ON.load(SeqCst) && !QUIT.load(SeqCst), DARK.load(SeqCst));
+                      let kind = KIND.load(SeqCst);
+                      let mut found: Vec<HWND> = Vec::new();
+                      let _ = EnumWindows(Some(gather), LPARAM(&mut found as *mut _ as isize));
+                      let wanted: Vec<HWND> = found.iter().copied().filter(|&h| on && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()).collect();
+                      sheets.retain(|&window, &mut (s, was)| {
+                          let keep = was == (dark, kind) && wanted.iter().any(|h| h.0 as isize == window);
+                          if !keep {
+                              let _ = DestroyWindow(s);
+                          }
+                          keep
+                      });
+                      if !on {
+                          found.iter().for_each(|&h| give_back(h));
+                      }
+                      CLEAN.store(!on, SeqCst);
+                      for &h in &wanted {
+                          // A window that was see-through already is left as it is.
+                          if GetPropW(h, MARK).is_invalid() {
+                              let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                              if style & WS_EX_LAYERED.0 as isize != 0 {
+                                  continue;
+                              }
+                              let _ = SetPropW(h, MARK, Some(HANDLE(1 as *mut _)));
+                              SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+                          }
+                          let _ = SetLayeredWindowAttributes(h, COLORREF(0), COVER[usize::from(kind)], LWA_ALPHA);
+                          let behind = match sheets.get(&(h.0 as isize)) {
+                              Some(&(s, _)) => s,
+                              None => {
+                                  let Some(s) = sheet(dark, kind) else { continue };
+                                  sheets.insert(h.0 as isize, (s, (dark, kind)));
+                                  s
+                              }
+                          };
+                          let mut at = RECT::default();
+                          if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut at as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+                              continue;
+                          }
+                          let mut now = RECT::default();
+                          let _ = GetWindowRect(behind, &mut now);
+                          if now != at || GetWindow(h, GW_HWNDNEXT).ok() != Some(behind) {
+                              let _ = SetWindowPos(behind, Some(h), at.left, at.top, at.right - at.left, at.bottom - at.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                          }
+                      }
+                      if QUIT.load(SeqCst) && CLEAN.load(SeqCst) {
+                          break;
+                      }
+                      std::thread::sleep(Duration::from_millis(if sheets.is_empty() { 250 } else { 10 }));
+                  }
+              }
+          }
+          ''')
+          sub('platform/src/lib.rs', 'pub mod keys;', 'pub mod frost;\npub mod keys;')
+          sub(C, 'pub search_button: bool,', 'pub search_button: bool,\n    pub frost: bool,')
+          sub(C, 'search_button: false,', 'search_button: false,\n            frost: false,')
+          sub('shell/src/views/settings.rs', 'l.toggle(tr("Search button")', 'if smooth_platform::util::win11() {\nl.toggle(tr("Glass for File Explorer"), tr("Its windows let a little of what is behind them through, blurred"), cfg.bar.frost, |c| c.bar.frost ^= true);\n}\nl.toggle(tr("Search button")')
+          sub(A, 'let renaming = self.st.cfg.bar.start_rename;', 'smooth_platform::frost::set(self.st.cfg.bar.frost, self.st.pal.dark, self.st.cfg.bar.frost_kind);\n        let renaming = self.st.cfg.bar.start_rename;')
+          sub(A, 'fn leave(&mut self) {\n', 'fn leave(&mut self) {\n        smooth_platform::frost::stop();\n')
+
+          # materials for the bar and for Explorer
+          sub(C, 'pub frost: bool,', 'pub frost: bool,\n    pub material: u8,\n    pub frost_kind: u8,')
+          sub(C, 'frost: false,', 'frost: false,\n            material: 0,\n            frost_kind: 0,')
+          sub('compose/src/glass.rs', '    pub fn resize_overlay(', """    /// What the bar is made of: 0 blurry, 1 transparent, 2 glassy, 3 crystal. Only for glass on the bar, so that
+              /// panels stay easy to read.
+              pub fn material(&self, kind: u8) -> Result<()> {
+                  let (blur, tint, edge) = match kind {
+                      1 => (0.0, 0.45, 1.0),
+                      2 => (1.0, 0.35, 1.5),
+                      3 => (0.4, 0.2, 2.2),
+                      _ => (1.0, 1.0, 1.0),
+                  };
+                  self.backdrop.SetOpacity(blur)?;
+                  self.tint.SetOpacity(tint)?;
+                  self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeThickness(edge)?;
+                  Ok(())
+              }
+
+              pub fn resize_overlay(""")
+          sub(O, 's.glass.bare(st.cfg.bar.full)?;', 's.glass.bare(st.cfg.bar.full)?;\n            s.glass.material(st.cfg.bar.material)?;')
+          sub(O, 'if let Some(g) = &self.back {\n', 'if let Some(g) = &self.back {\n                g.material(st.cfg.bar.material)?;\n')
+          sub(A, 'was.bar.search_button != now.bar.search_button', 'was.bar.search_button != now.bar.search_button || was.bar.material != now.bar.material')
+          V = 'shell/src/views/settings.rs'
+          sub(V, 'tr("Full bar") => true));', 'tr("Full bar") => true));\nl.pick(tr("Bar material"), tr("What the bar is made of"), picks!(cfg.bar.material, bar.material; tr("Blurry") => 0, tr("Transparent") => 1, tr("Glassy") => 2, tr("Crystal") => 3));')
+          sub(V, 'cfg.bar.frost, |c| c.bar.frost ^= true);', 'cfg.bar.frost, |c| c.bar.frost ^= true);\nif cfg.bar.frost {\nl.pick(tr("Explorer material"), tr("What lies behind its windows"), picks!(cfg.bar.frost_kind, bar.frost_kind; tr("Blurry") => 0, tr("Glassy") => 1, tr("Mica") => 2, tr("Mica Alt") => 3));\n}')
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
