@@ -2541,7 +2541,7 @@ jobs:
 
           /// Says whether there is to be glass; starts the thread that tends it the first time it is wanted.
           pub fn set(on: bool, dark: bool, kind: u8) {
-              KIND.store(kind.min(3), SeqCst);
+              KIND.store(kind.min(1), SeqCst);
               static STARTED: AtomicBool = AtomicBool::new(false);
               ON.store(on, SeqCst);
               DARK.store(dark, SeqCst);
@@ -2695,16 +2695,24 @@ jobs:
           sub('compose/src/glass.rs', '    pub fn resize_overlay(', """    /// What the bar is made of: 0 blurry, 1 transparent, 2 glassy, 3 crystal. Only for glass on the bar, so that
               /// panels stay easy to read.
               pub fn material(&self, kind: u8) -> Result<()> {
-                  let (blur, tint, edge) = match kind {
-                      1 => (0.0, 0.45, 1.0),
-                      2 => (1.0, 0.35, 1.5),
-                      3 => (0.4, 0.2, 2.2),
-                      _ => (1.0, 1.0, 1.0),
+                  // Blurry is the glass as it was. The others have no drawn edge; Liquid is drawn by a window of its own.
+                  let (blur, tint, edge, shade) = match kind {
+                      1 => (0.0, 0.3, 0.0, 1.0),
+                      2 => (1.0, 0.08, 0.0, 1.0),
+                      3 => (0.0, 0.0, 0.0, 0.0),
+                      _ => (1.0, 1.0, 1.0, 1.0),
                   };
                   self.backdrop.SetOpacity(blur)?;
                   self.tint.SetOpacity(tint)?;
-                  self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeThickness(edge)?;
+                  self.rim.SetOpacity(edge)?;
+                  self.shadow.SetOpacity(shade)?;
                   Ok(())
+              }
+
+              /// No line and no shade where the glass ends.
+              pub fn no_edge(&self) -> Result<()> {
+                  self.rim.SetOpacity(0.0)?;
+                  self.shadow.SetOpacity(0.0)
               }
 
               pub fn resize_overlay(""")
@@ -2712,8 +2720,250 @@ jobs:
           sub(O, 'if let Some(g) = &self.back {\n', 'if let Some(g) = &self.back {\n                g.material(st.cfg.bar.material)?;\n')
           sub(A, 'was.bar.search_button != now.bar.search_button', 'was.bar.search_button != now.bar.search_button || was.bar.material != now.bar.material')
           V = 'shell/src/views/settings.rs'
-          sub(V, 'tr("Full bar") => true));', 'tr("Full bar") => true));\nl.pick(tr("Bar material"), tr("What the bar is made of"), picks!(cfg.bar.material, bar.material; tr("Blurry") => 0, tr("Transparent") => 1, tr("Glassy") => 2, tr("Crystal") => 3));')
-          sub(V, 'cfg.bar.frost, |c| c.bar.frost ^= true);', 'cfg.bar.frost, |c| c.bar.frost ^= true);\nif cfg.bar.frost {\nl.pick(tr("Explorer material"), tr("What lies behind its windows"), picks!(cfg.bar.frost_kind, bar.frost_kind; tr("Blurry") => 0, tr("Glassy") => 1, tr("Mica") => 2, tr("Mica Alt") => 3));\n}')
+          sub(V, 'tr("Full bar") => true));', 'tr("Full bar") => true));\nl.pick(tr("Bar material"), tr("While Liquid is on, the bar does not appear in screenshots or screen sharing"), picks!(cfg.bar.material, bar.material; tr("Blurry") => 0, tr("Transparent") => 1, tr("Glassy") => 2, tr("Liquid") => 3));')
+          sub(V, 'cfg.bar.frost, |c| c.bar.frost ^= true);', 'cfg.bar.frost, |c| c.bar.frost ^= true);\nif cfg.bar.frost {\nl.pick(tr("Explorer material"), tr("What lies behind its windows"), picks!(cfg.bar.frost_kind, bar.frost_kind; tr("Blurry") => 0, tr("Glassy") => 1));\n}')
+
+          # liquid glass that bends the desktop
+          with open('crates/platform/src/liquid.rs', 'w', encoding='utf-8', newline='\n') as out:
+              out.write(r'''//! Liquid glass: a window just under the bar that shows whatever is behind it bent, live, as through a thick drop of
+          //! glass. To read what is behind, our own windows are left out of screen capture for as long as this is on.
+          use std::collections::BTreeMap;
+          use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+          use std::sync::Mutex;
+          use std::time::Duration;
+          use windows::core::*;
+          use windows::Win32::Foundation::*;
+          use windows::Win32::Graphics::Gdi::*;
+          use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+          use windows::Win32::UI::WindowsAndMessaging::*;
+
+          /// One shape of glass in screen pixels: left, top, width, height, corner radius.
+          pub type Piece = (i32, i32, i32, i32, i32);
+          static PIECES: Mutex<BTreeMap<isize, Vec<Piece>>> = Mutex::new(BTreeMap::new());
+
+          /// The shapes wanted on one screen; none takes the glass away there.
+          pub fn set(screen: isize, pieces: Vec<Piece>) {
+              static STARTED: AtomicBool = AtomicBool::new(false);
+              let any = !pieces.is_empty();
+              if let Ok(mut all) = PIECES.lock() {
+                  all.insert(screen, pieces);
+              }
+              if any && !STARTED.swap(true, SeqCst) {
+                  std::thread::spawn(tend);
+              }
+          }
+
+          unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+              unsafe { DefWindowProcW(h, m, w, l) }
+          }
+
+          /// A picture in memory that GDI can draw on and we can read and write.
+          struct Canvas {
+              dc: HDC,
+              map: HBITMAP,
+              old: HGDIOBJ,
+              bits: *mut u32,
+              w: i32,
+              h: i32,
+          }
+          impl Canvas {
+              unsafe fn new(w: i32, h: i32) -> Option<Canvas> {
+                  unsafe {
+                      let dc = CreateCompatibleDC(None);
+                      let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                      let mut bits = std::ptr::null_mut();
+                      let map = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+                      let old = SelectObject(dc, map.into());
+                      Some(Canvas { dc, map, old, bits: bits as *mut u32, w, h })
+                  }
+              }
+              fn pixels(&mut self) -> &mut [u32] {
+                  unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) }
+              }
+          }
+          impl Drop for Canvas {
+              fn drop(&mut self) {
+                  unsafe {
+                      SelectObject(self.dc, self.old);
+                      let _ = DeleteObject(self.map.into());
+                      let _ = DeleteDC(self.dc);
+                  }
+              }
+          }
+
+          /// Draws one piece: clear in the middle, bending more and more toward its rim, with colours parting a little there.
+          fn draw(out: &mut Canvas, left: i32, top: i32, desk: &[u32], dw: i32, dh: i32, origin: (i32, i32), p: Piece) {
+              let (px, py, w, h, radius) = p;
+              let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+              let radius = (radius as f32).min(hw).min(hh);
+              let band = (h as f32 * 0.42).clamp(6.0, 30.0);
+              let sample = |x: f32, y: f32| -> u32 {
+                  let x = (x as i32 - origin.0).clamp(0, dw - 1);
+                  let y = (y as i32 - origin.1).clamp(0, dh - 1);
+                  desk[(y * dw + x) as usize]
+              };
+              let (ow, oh) = (out.w, out.h);
+              let pixels = out.pixels();
+              for y in (py - top).max(0)..(py - top + h).min(oh) {
+                  for x in (px - left).max(0)..(px - left + w).min(ow) {
+                      let (sx, sy) = ((x + left) as f32 + 0.5, (y + top) as f32 + 0.5);
+                      let (cx, cy) = (sx - px as f32 - hw, sy - py as f32 - hh);
+                      let (qx, qy) = (cx.abs() - hw + radius, cy.abs() - hh + radius);
+                      let outside = qx.max(0.0).hypot(qy.max(0.0));
+                      let d = outside + qx.max(qy).min(0.0) - radius;
+                      if d > 0.5 {
+                          continue;
+                      }
+                      // Which way the rim faces here.
+                      let (mut nx, mut ny) = if outside > 0.0 { (qx.max(0.0) / outside, qy.max(0.0) / outside) } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
+                      nx *= cx.signum();
+                      ny *= cy.signum();
+                      let t = 1.0 - (-d / band).clamp(0.0, 1.0);
+                      let push = t * t * t * band * 1.6;
+                      // A slight swelling of the whole drop, then the bend, which pulls in what lies further out.
+                      let (bx, by) = (px as f32 + hw + cx * 0.96, py as f32 + hh + cy * 0.96);
+                      let r = sample(bx + nx * push * 1.12, by + ny * push * 1.12) >> 16 & 255;
+                      let g = sample(bx + nx * push, by + ny * push) >> 8 & 255;
+                      let b = sample(bx + nx * push * 0.88, by + ny * push * 0.88) & 255;
+                      // Light caught along the upper left, and faintly again opposite. No line: it fades into the glass.
+                      let facing = -(nx * 0.55 + ny * 0.83);
+                      let light = t.powi(5) * (facing.max(0.0) * 70.0 + (-facing).max(0.0) * 28.0);
+                      let cover = (0.5 - d).clamp(0.0, 1.0);
+                      let mix = |v: u32| (((v as f32 * 0.94 + 9.0 + light).min(255.0)) * cover) as u32;
+                      pixels[(y * ow + x) as usize] = ((cover * 255.0) as u32) << 24 | mix(r) << 16 | mix(g) << 8 | mix(b);
+                  }
+              }
+          }
+
+          /// Leaves every window of this program out of screen capture, or lets it back in.
+          unsafe extern "system" fn unseen(h: HWND, l: LPARAM) -> BOOL {
+              unsafe {
+                  let mut process = 0;
+                  GetWindowThreadProcessId(h, Some(&mut process));
+                  if process == std::process::id() {
+                      let wanted = if l.0 != 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+                      let mut now = 0;
+                      if GetWindowDisplayAffinity(h, &mut now).is_ok() && now != wanted.0 {
+                          let _ = SetWindowDisplayAffinity(h, wanted);
+                      }
+                  }
+                  true.into()
+              }
+          }
+
+          unsafe extern "system" fn lowest(h: HWND, l: LPARAM) -> BOOL {
+              unsafe {
+                  let found = &mut *(l.0 as *mut (u32, HWND, HWND));
+                  let mut process = 0;
+                  GetWindowThreadProcessId(h, Some(&mut process));
+                  if process == found.0 && h != found.1 && IsWindowVisible(h).as_bool() && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+                      found.2 = h;
+                  }
+                  true.into()
+              }
+          }
+
+          fn tend() {
+              unsafe {
+                  let Ok(module) = GetModuleHandleW(None) else { return };
+                  let name = w!("SmoothLiquid");
+                  RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: name, ..Default::default() });
+                  let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+                  // Each screen's window, the shapes it shows and what was behind them when it was last drawn.
+                  let mut windows: BTreeMap<isize, (HWND, Vec<Piece>, Vec<u32>)> = BTreeMap::new();
+                  let mut hidden = false;
+                  loop {
+                      let mut message = MSG::default();
+                      while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                          DispatchMessageW(&message);
+                      }
+                      let wanted = PIECES.lock().map(|p| p.clone()).unwrap_or_default();
+                      let any = wanted.values().any(|p| !p.is_empty());
+                      if any || hidden {
+                          let _ = EnumWindows(Some(unseen), LPARAM(isize::from(any)));
+                          hidden = any;
+                      }
+                      for (screen, pieces) in wanted {
+                          if pieces.is_empty() {
+                              if let Some((h, ..)) = windows.remove(&screen) {
+                                  let _ = DestroyWindow(h);
+                              }
+                              continue;
+                          }
+                          if !windows.contains_key(&screen) {
+                              let Ok(h) = CreateWindowExW(style, name, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { continue };
+                              let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                              windows.insert(screen, (h, Vec::new(), Vec::new()));
+                          }
+                          let Some((window, shown, before)) = windows.get_mut(&screen) else { continue };
+                          let window = *window;
+                          let left = pieces.iter().map(|p| p.0).min().unwrap_or(0);
+                          let top = pieces.iter().map(|p| p.1).min().unwrap_or(0);
+                          let w = (pieces.iter().map(|p| p.0 + p.2).max().unwrap_or(0) - left).max(1);
+                          let h = (pieces.iter().map(|p| p.1 + p.3).max().unwrap_or(0) - top).max(1);
+                          // What is behind, with a margin: the rim pulls in what lies just outside.
+                          let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+                          let (vr, vb) = (vx + GetSystemMetrics(SM_CXVIRTUALSCREEN), vy + GetSystemMetrics(SM_CYVIRTUALSCREEN));
+                          let (from_x, from_y) = ((left - 64).max(vx), (top - 64).max(vy));
+                          let (dw, dh) = (((left + w + 64).min(vr) - from_x).max(1), ((top + h + 64).min(vb) - from_y).max(1));
+                          let Some(mut desk) = Canvas::new(dw, dh) else { continue };
+                          let screen_dc = GetDC(None);
+                          let read = BitBlt(desk.dc, 0, 0, dw, dh, Some(screen_dc), from_x, from_y, SRCCOPY);
+                          ReleaseDC(None, screen_dc);
+                          if read.is_err() {
+                              continue;
+                          }
+                          let _ = GdiFlush();
+                          // Drawn again only when the shapes or what is behind them have changed.
+                          if *shown != pieces || before.as_slice() != desk.pixels() {
+                              let Some(mut out) = Canvas::new(w, h) else { continue };
+                              for &p in &pieces {
+                                  draw(&mut out, left, top, desk.pixels(), dw, dh, (from_x, from_y), p);
+                              }
+                              let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+                              let size = SIZE { cx: out.w, cy: out.h };
+                              let _ = UpdateLayeredWindow(window, None, Some(&POINT { x: left, y: top }), Some(&size), Some(out.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+                              *shown = pieces;
+                              before.clear();
+                              before.extend_from_slice(desk.pixels());
+                          }
+                          // Directly under the lowest of our own windows that stay on top: the bar.
+                          let mut found = (std::process::id(), window, HWND::default());
+                          let _ = EnumWindows(Some(lowest), LPARAM(&mut found as *mut _ as isize));
+                          if !found.2.is_invalid() && GetWindow(found.2, GW_HWNDNEXT).ok() != Some(window) {
+                              let _ = SetWindowPos(window, Some(found.2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                          } else {
+                              let _ = ShowWindow(window, SW_SHOWNA);
+                          }
+                      }
+                      std::thread::sleep(Duration::from_millis(if windows.is_empty() { 200 } else { 30 }));
+                  }
+              }
+          }
+          ''')
+          sub('platform/src/lib.rs', 'pub mod keys;', 'pub mod keys;\npub mod liquid;')
+          sub('../Cargo.toml', '"Win32_Graphics_Gdi",', '"Win32_Graphics_Gdi", "Win32_Storage_Xps",')
+          sub(O, 'g.material(st.cfg.bar.material)?;\n', 'g.material(st.cfg.bar.material)?;\n                g.no_edge()?;\n')
+          sub(O, 's.glass.material(st.cfg.bar.material)?;\n        }\n', """s.glass.material(st.cfg.bar.material)?;
+                  }
+                  // Liquid glass is a window of its own under the bar: tell it where the shapes are.
+                  let mut pieces = Vec::new();
+                  if st.cfg.bar.material == 3 && self.side == Side::Here && !self.kept_off {
+                      let px = |v: f32| (v * self.scale).round() as i32;
+                      if st.cfg.bar.full {
+                          // Wider and deeper than the screen, so that only the top edge bends.
+                          let tall = px(62.0);
+                          let y = if st.cfg.bar.edge == Edge::Bottom { self.m.y + self.m.h - tall } else { self.m.y - 60 };
+                          pieces.push((self.m.x - 60, y, self.m.w + 120, tall + 60, 0));
+                      } else {
+                          for (_, s) in &self.bar {
+                              let r = s.rect;
+                              pieces.push((self.m.x + px(r.x), self.m.y + px(r.y), px(r.w), px(r.h), px((r.h / 2.0).min(24.0))));
+                          }
+                      }
+                  }
+                  smooth_platform::liquid::set(self.m.id, pieces);
+          """)
       - run: cargo build --release --locked -p smooth-shell
       - uses: actions/upload-artifact@v4
         with:
